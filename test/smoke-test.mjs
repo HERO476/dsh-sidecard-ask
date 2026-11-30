@@ -1428,6 +1428,51 @@ report.equal(diagFenceOnly.status, 200, '/diag answers on a fence-only compositi
 report.equal(diagFenceOnly.json().value.authGate, 'fence-only', 'fence-only is named as such')
 report.equal(diagFenceOnly.json().value.fenceDelegation, 'disabled', 'fence-only reports delegation disabled')
 
+// ────────────────────────────────────────────────────────────────────────────
+// 10d. Host route auth (0.2.3-alpha.2): route policy + new connection face
+// ────────────────────────────────────────────────────────────────────────────
+
+// 0.2.3 gates `webServer` routes by the route's `auth` policy (default
+// `required`), so the plugin must declare it or its session-free probes stop
+// being session-free. Only the two contractually anonymous endpoints may
+// degrade; everything else keeps the host credential check.
+console.log('\nhost route auth')
+const routeAuth = a.harness.route().auth
+report.equal(typeof routeAuth, 'function', 'the prefix route declares an auth policy')
+const authFor = path => routeAuth({ url: new URL(`http://127.0.0.1:8080${path}`) })
+report.equal(authFor('/sidecard-ask/api/ping'), 'anonymous', 'ping is anonymous at the host layer')
+report.equal(authFor('/sidecard-ask/api/diag'), 'anonymous', 'diag is anonymous at the host layer')
+report.equal(authFor('/sidecard-ask/api/state'), 'required', 'state keeps the host credential check')
+report.equal(authFor('/sidecard-ask/api/ask'), 'required', 'ask keeps the host credential check')
+report.equal(routeAuth({ url: 'not a url' }), 'required', 'an unparsable admission request fails closed')
+
+// 0.2.3 dropped `connection.requestRejection`; the gate still exists, it just
+// moved into the host's route admission. `/diag` and `/state` must report that
+// honestly instead of claiming "no host gate" (the 2.3.4 defect).
+const newGeneration = await boot({ services: { connection: { admit: () => ({}) } } })
+const newGenDiag = await callRoute(newGeneration.harness, '/diag', { method: 'GET' })
+report.equal(newGenDiag.status, 200, '/diag still answers when requestRejection is gone')
+report.equal(newGenDiag.json().value.authGate, 'host-gate', 'the host gate is named even without requestRejection')
+report.equal(newGenDiag.json().value.fenceDelegation, 'credential-gated', 'delegation stays credential-gated')
+const newGenState = await callRoute(newGeneration.harness, '/state', { method: 'GET' })
+report.equal(newGenState.status, 200, 'a new-generation connection is treated as a mounted gate')
+report.equal(
+  newGeneration.harness.log.some(([level, text]) => level === 'warn' && text.includes('未挂载 connection')),
+  false,
+  'no false "connection is not mounted" warning',
+)
+report.equal(
+  newGeneration.harness.log.some(([level, text]) => level === 'info' && text.includes('requestRejection')),
+  true,
+  'the delegation is logged once, as info',
+)
+
+// A composition whose `register` rejects the extra field must lose the policy,
+// not the API: the plugin retries without `auth` and keeps serving.
+const bareRegistration = await boot({ hostOptions: { refuseRouteAuth: true } })
+report.ok(bareRegistration.harness.route() !== undefined, 'a host that refuses auth still gets its route')
+report.equal(bareRegistration.harness.route().auth, undefined, 'the fallback registration carries no auth field')
+
 // 2.3.4 (reality check F2): `/feedback` had NO route-level assertion in this
 // suite — the transport cases live in contract-test — which is precisely the
 // blind spot that shipped 2.3.2's broken `/diag` (zero occurrences of '/diag' in

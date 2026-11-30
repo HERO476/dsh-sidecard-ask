@@ -86,14 +86,20 @@
 
 ### 4.1 注册形状
 
-`[源码]` `index.js:4053` 起（prefix 分支在 `index.js:4103`）：
+`[源码]` `index.js:4074` 起（prefix/方法名解析在 `index.js:4122`）：
 
 ```js
-ctx.webServer.register({ kind: 'prefix', path: '/sidecard-ask/api', handler })
-// 若宿主拒绝 prefix，则退化为逐方法精确路由：
-ctx.webServer.register({ kind: 'exact', path: '/sidecard-ask/api/ping', handler })
+ctx.webServer.register({
+  kind: 'prefix', path: '/sidecard-ask/api', handler,
+  // 0.2.3+：宿主按请求调用；只有 ping/diag 返回 anonymous
+  auth: request => isSessionFree(request) ? 'anonymous' : 'required',
+})
+// 若宿主拒绝 prefix，则退化为逐方法精确路由（同样声明 auth）：
+ctx.webServer.register({ kind: 'exact', path: '/sidecard-ask/api/ping', handler, auth: 'anonymous' })
+ctx.webServer.register({ kind: 'exact', path: '/sidecard-ask/api/state', handler, auth: 'required' })
 ```
 
+- **0.2.3-alpha.2 起宿主新增路由鉴权层**：`WebRoute.auth?: 'anonymous' | 'required' | ((request) => …)`，省略时默认 `required`；宿主在 `webserver/authorize` 阶段交给 `connection` 的 `admit/authenticate` 判定。插件必须显式声明，否则 `ping`/`diag` 也会被要求会话（见 §5.2 闸门 2）。
 - `kind: 'prefix'` 是首选；`register` **抛错**即触发退化路径，所以宿主若不支持 prefix，必须**同步抛错**，不能静默注册成功。
 - `register` 必须返回 disposer（插件用 `ctx.effect` 包裹）。
 - handler 签名 `(req, res)`，由宿主在**每个请求**上调用；同一 handler 要能并发处理多个请求（插件自身用 `await` 读体，不阻塞其它连接）。
@@ -181,9 +187,11 @@ const API_METHODS = ['ping', 'diag', 'state', 'ask', 'cancel', 'config', 'reset'
 
 ### 5.2 两道闸门，顺序不可换
 
-`[源码]` `routeHandler`（`index.js:4053`）顺序是：**信任围栏 → 方法名校验 → ping/diag（免会话）→ 鉴权 → 写操作标记 → 业务**。
+`[源码]` `routeHandler`（`index.js:4074`）顺序是：**信任围栏 → 方法名校验 → ping/diag（免会话）→ 鉴权 → 写操作标记 → 业务**。
 
 > 2.3.3：`diag` 与 `ping` 在鉴权之前返回；其余一切方法都要过闸门 2。
+
+> 3.0.0（2026-11-30 适配）：为适配 0.2.3 的宿主路由鉴权，注册时显式声明 `auth` —— 仅 `ping`/`diag` 为 `anonymous`，其余为 `required`。这样"免会话"由宿主与插件**共同**保证：宿主在准入阶段跳过这两个端点的凭据检查，插件仍执行信任围栏与（`diag` 的）回环检查。旧宿主忽略该字段，行为不变。
 
 **闸门 1 · 信任围栏** `isTrustedRequest(req, trustedHosts)`（`index.js:1742`）—— 2.1.15 起真正的判定在
 `fenceVerdict(req, trustedHosts)`（`index.js:1799`），前者只是它的布尔外壳：
@@ -194,9 +202,11 @@ const API_METHODS = ['ping', 'diag', 'state', 'ask', 'cancel', 'config', 'reset'
    - loopback 判定（`isLoopbackHostname`，`index.js:1554`）：`localhost`、`[::1]`、`127.x.y.z`（四段、每段 1–3 位数字且 ≤255）。**不含 `::ffff:127.0.0.1`、不含 `0.0.0.0`**。
 4. `sec-fetch-site: cross-site` → 拒（`cross-site`）。
 5. 有 `origin` → 必须与 `host` 的**完整 authority** 相同（端口不同即不同源）；无 `origin` → 放行。
-   - `dsh-app://` 开头的 Origin（桌面外壳页自己的 origin）→ `desktop-origin`。
+   - `dsh-app://` 开头的 Origin（旧桌面外壳页自己的 origin）→ `desktop-origin`。
    - `Origin: null`（沙箱 iframe / `file://` / `data:`）→ `opaque-origin`。
    - 其它不同源 → `foreign-origin`。
+
+> 2026-11-30 复验：**最新桌面端（2026-11-28 构建起）主窗口加载 `http://127.0.0.1:<port>/`**，与网页端同源，`Origin: null` / `dsh-app://app` 已不是主对话窗口的形状（`dsh-app://` 只剩 shell 自有页面与转发白名单）。上述三条判定仍必须保留：内嵌页、更新弹窗与旧外壳仍可能以这些 origin 出现。
 
 **2.1.15 的契约补充：403 响应体多一个 `error.reason` 字段**，取值就是上面括号里那几个 token。
 `code` 仍然是 `forbidden`（保持不变，客户端 i18n 依赖它），`reason` 只用于排障。这条是本轮实测后补的：
@@ -204,7 +214,7 @@ const API_METHODS = ['ping', 'diag', 'state', 'ask', 'cancel', 'config', 'reset'
 而 `dsh-app://app` 与 `Origin: null` **无法**用 `trustedHosts` 修好（条目会被解析成 authority，
 自定义 scheme 与不透明源都没有 host 可匹配），文案把人引向了错误的配置项。
 
-**闸门 2 · 会话认证** `authRejection(req)`（`index.js:3879`）—— 返回值语义是这份契约里最需要精确复制的一段：
+**闸门 2 · 会话认证** `authRejection(req)`（`index.js:3888`）—— 返回值语义是这份契约里最需要精确复制的一段：
 
 | `connection.requestRejection(req)` 返回 | 插件行为 |
 |---|---|
@@ -213,7 +223,10 @@ const API_METHODS = ['ping', 'diag', 'state', 'ask', 'cancel', 'config', 'reset'
 | `undefined` / `null` / `false` / `200` | **放行** |
 | 其它任意值（对象/字符串/…） | 按拒处理 → 403，并 warn |
 | 抛异常 | **fail-closed** → 401 |
+| 服务存在但**没有** `requestRejection`（0.2.3-alpha.2+） | **放行**：凭据检查已由宿主在路由准入阶段按 `auth: required` 完成；`/diag` 与 `/state` 的 `authGate` 报 `host-gate`，只记一条 info |
 | 服务不存在（`ctx.get('connection')` 为 `undefined`） | **放行**，只记一条 warn（每个进程一次） |
+
+`[设计]` `authGate` 的判据是**服务是否存在**，不是某个方法是否存在：0.2.3 删掉了 `requestRejection`，但宿主接管了同一职责；把"没有旧方法"当成"没有宿主认证"正是 2.3.4 在 0.2.3 上自述失真的原因。
 
 `[设计]` 最后一行是"WEB 端正常形态"：宿主没把 `connection` 暴露给插件时，loopback+Origin 围栏就是全部模型。**做 Go 宿主时若实现了会话却忘了暴露该服务，等于无认证**——这是本契约最容易踩空的一条。
 

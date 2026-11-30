@@ -47,7 +47,7 @@ export const name = 'dsh-sidecard-ask'
 export const inject = ['webServer']
 
 /** Version of this plugin (kept in step with package.json by test/verify.mjs). */
-export const PLUGIN_VERSION = '3.0.0'
+export const PLUGIN_VERSION = '3.0.1'
 
 /** Route prefix of the plugin's own API. */
 export const ROUTE_PREFIX = '/sidecard-ask/api'
@@ -3522,7 +3522,7 @@ export function apply(ctx, patchConfig) {
         // loopback/bind fence alone. A `fence-only` host must not trust its own
         // LAN bind address (see `trustedHostsOf`), so surfacing it is what makes
         // that decision auditable from the settings page instead of a log line.
-        authGate: connectionService() === undefined ? 'fence-only' : 'host-gate',
+        authGate: hostConnectionService() === undefined ? 'fence-only' : 'host-gate',
         // Where the profile segment of the config path came from. `shared`
         // (no profileContext service, no DSH_PROFILE) is the web host's normal
         // state — it is exactly why per-profile files never appear there.
@@ -3863,22 +3863,43 @@ export function apply(ctx, patchConfig) {
    * the browser (a plain `dsh-auth-` cookie is NOT enough: the signature is
    * checked against a secret only the Host holds).
    *
-   * Returns undefined when the composition has no `connection` service: such a
-   * shell serves no browser UI, so requests can only come from the machine
-   * itself and the loopback/Origin fence is the whole model.
+   * Two generations exist. Up to 0.2.2-rc.5 the Host exposes
+   * `connection.requestRejection(req)`. From 0.2.3-alpha.2 that method is gone:
+   * the Host admits each route through `webserver/authorize`, driven by the
+   * route's `auth` policy (`routeAuth` below). Presence of the service is what
+   * `authGate` reports; the method only decides which side performs the check.
+   *
+   * Returns undefined when the composition has no `connection` service at all:
+   * such a shell serves no browser UI, so requests can only come from the
+   * machine itself and the loopback/Origin fence is the whole model.
    */
-  const connectionService = () => {
+  const hostConnectionService = () => {
     try {
-      const connection = ctx.get('connection')
-      return connection !== undefined && typeof connection.requestRejection === 'function' ? connection : undefined
+      return ctx.get('connection')
     } catch {
       return undefined
     }
+  }
+  const connectionService = () => {
+    const connection = hostConnectionService()
+    return connection !== undefined && typeof connection.requestRejection === 'function' ? connection : undefined
   }
   let authGateNoted = false
   const authRejection = req => {
     const connection = connectionService()
     if (connection === undefined) {
+      if (hostConnectionService() !== undefined) {
+        // 0.2.3+: the host owns the credential check at route admission
+        // (`webserver/authorize` + the route's `auth` policy). This is NOT
+        // "no host gate": saying so was the F2 defect. Log once, as info.
+        if (!authGateNoted) {
+          authGateNoted = true
+          ctx.logger?.info?.(
+            '[sidecard-ask] 宿主未暴露 requestRejection，改由宿主 webserver 路由鉴权（auth: required）承担；ping/diag 声明 anonymous',
+          )
+        }
+        return undefined
+      }
       // 专家 AUTH-EDGE：这是 WEB 端的正常形态（宿主没把 connection 服务
       // 暴露给插件），但它同时意味着"没有宿主级认证"—— 单条 info 等于把
       // 风险静音，改成 warn，且每个进程仍只记一次。
@@ -3944,7 +3965,7 @@ export function apply(ctx, patchConfig) {
    * @returns {Record<string, unknown>} the diagnostic surface.
    */
   const diagSurface = () => {
-    const gate = connectionService() !== undefined
+    const gate = hostConnectionService() !== undefined
     // 2.3.3: `readonlySurface()` lives inside `createSideEngine`'s scope (it needs
     // `configOf`, `providerCapabilities` and `resolveProvider`). Calling it from
     // here threw `ReferenceError: readonlySurface is not defined`, and the host
@@ -4071,7 +4092,7 @@ export function apply(ctx, patchConfig) {
       // would become the whole model and any local process could write), and
       // that gate must accept this request's authority-bound cookie. Only then
       // is "no page named itself" read the way the host's own fence reads it.
-      delegated: () => connectionService() !== undefined && authOnce() === undefined,
+      delegated: () => hostConnectionService() !== undefined && authOnce() === undefined,
     })
     if (!verdict.ok) {
       // 说明"为什么被拒 + 怎么放行"。2.1.15 起按原因分文案：此前所有子条件都吐
@@ -4197,6 +4218,57 @@ export function apply(ctx, patchConfig) {
   }
 
   /**
+   * Which methods stay session-free by contract: `/ping` and `/diag`.
+   * Everything else must pass the host credential check.
+   */
+  const SESSION_FREE_METHODS = new Set(['ping', 'diag'])
+
+  /**
+   * Route-level auth policy for hosts that gate `webServer` routes (0.2.3+).
+   *
+   * The host calls this with a `WebAuthRequest` whose `url` is a `URL`. Only
+   * the two diagnostic endpoints are anonymous — the same two the contract has
+   * always called session-free — and the plugin's own loopback/Origin fence
+   * still runs inside the handler. Every other method stays `required`, so the
+   * host still verifies the browser credential before the plugin sees it.
+   *
+   * Older hosts ignore the field entirely; they keep the previous behaviour
+   * (no route admission check, plugin-side `requestRejection` when available).
+   * @param {{url?: URL|string}} request - host admission request.
+   * @returns {'anonymous'|'required'} the policy for this request.
+   */
+  const routeAuth = request => {
+    let pathname = ''
+    try {
+      const raw = request?.url
+      pathname = raw instanceof URL ? raw.pathname : new URL(String(raw ?? ''), 'http://127.0.0.1').pathname
+    } catch {
+      return 'required'
+    }
+    if (!pathname.startsWith(`${ROUTE_PREFIX}/`)) return 'required'
+    return SESSION_FREE_METHODS.has(pathname.slice(ROUTE_PREFIX.length + 1)) ? 'anonymous' : 'required'
+  }
+
+  /**
+   * Register one route with an `auth` policy, degrading to a bare registration
+   * when the composition's `webServer.register` does not accept that field.
+   * @param {object} options - route descriptor without `auth`.
+   * @param {'anonymous'|'required'|Function} [policy] - auth policy to declare.
+   * @returns {Function} the host's dispose function.
+   */
+  const registerRoute = (options, policy = routeAuth) => {
+    try {
+      return ctx.webServer.register({ ...options, auth: policy })
+    } catch (error) {
+      ctx.logger?.warn?.(
+        '[sidecard-ask] 宿主不接受路由 auth 声明，回退为无声明注册：',
+        String(error?.message ?? error),
+      )
+      return ctx.webServer.register(options)
+    }
+  }
+
+  /**
    * Register the API routes.
    *
    * `kind: 'prefix'` is the shape every version in the supported range
@@ -4207,7 +4279,7 @@ export function apply(ctx, patchConfig) {
   const registerRoutes = () => {
     const disposers = []
     try {
-      disposers.push(ctx.webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, handler: guardedHandler }))
+      disposers.push(registerRoute({ kind: 'prefix', path: ROUTE_PREFIX, handler: guardedHandler }))
       routeShape = 'prefix'
     } catch (error) {
       ctx.logger?.warn?.(`[sidecard-ask] 前缀路由注册失败，改用逐方法精确路由：${String(error?.message ?? error)}`)
@@ -4216,11 +4288,11 @@ export function apply(ctx, patchConfig) {
       routeShape = 'per-method'
       for (const method of API_METHODS) {
         try {
-          disposers.push(ctx.webServer.register({
+          disposers.push(registerRoute({
             kind: 'exact',
             path: `${ROUTE_PREFIX}/${method}`,
             handler: guardedHandler,
-          }))
+          }, SESSION_FREE_METHODS.has(method) ? 'anonymous' : 'required'))
         } catch (inner) {
           ctx.logger?.warn?.(`[sidecard-ask] 路由 ${method} 注册失败：${String(inner?.message ?? inner)}`)
         }

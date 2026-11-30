@@ -137,6 +137,7 @@ export function makeHostCtx(options = {}) {
     services.webRuntime = { trustedHosts: options.trustedHosts }
   }
   const refusedKinds = new Set(options.refuseRegistrationKinds ?? [])
+  const refuseRouteAuth = options.refuseRouteAuth === true
   const routes = []
   const listeners = new Map()
   const log = []
@@ -150,6 +151,9 @@ export function makeHostCtx(options = {}) {
       register(route) {
         if (refusedKinds.has(route?.kind)) {
           throw new Error(`route kind "${route?.kind}" is not supported by this composition`)
+        }
+        if (refuseRouteAuth && route?.auth !== undefined) {
+          throw new Error('this composition does not accept a route auth policy')
         }
         routes.push(route)
         return () => {

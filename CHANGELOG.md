@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.0.1
+
+**主题：适配 DSH 0.2.3 的宿主管道鉴权，修掉 2.3.4/3.0.0 在最新宿主上的两处契约漂移。**
+
+2026-11-30 对 v2.3.4 快照做的一轮 0.2.3-alpha.2 真机审计（隔离 `DSH_HOME` + 真实 `dsh web`）确认：插件在 0.2.2-rc.5 上正常，换到 0.2.3 后两处宿主假设同时失效——`connection.requestRejection` 被删除，`webServer` 路由新增默认 `required` 的鉴权层。
+
+### 修复
+
+- **`/ping`、`/diag` 在 0.2.3 上不再免会话（P1）**：宿主 0.2.3 对 `webServer` 路由默认要求会话，插件注册时没有声明 `auth`，导致两个"免会话探针"无凭据访问全部 401。现在 prefix 与逐方法退化注册都显式声明 `auth`：只有 `ping`/`diag` 是 `anonymous`，其余方法保持 `required`；宿主若拒绝该字段则自动回退为无声明注册（旧宿主行为不变）。
+- **鉴权门禁自述失真（P1）**：`authGate` 原先按"`connection.requestRejection` 是否存在"判定，0.2.3 删掉该方法后 `/diag` 与 `/state.provenance` 一律误报 `fence-only`，并打出"未挂载 connection 服务"的误导 warn。现在判据改为**`connection` 服务是否存在**：0.2.3 上如实报 `host-gate`（凭据检查由宿主路由准入完成），只记一条 info 说明委派去向；真正没有 `connection` 的组合仍报 `fence-only` 并保留 warn。
+- **文档**：`NODE-HOST-CONTRACT.md` §4.1 注册示例补 `auth` 声明与 0.2.3 路由鉴权说明；§5.2 闸门 2 的判定表新增"服务存在但没有 `requestRejection`"一行，并写明 `authGate` 判据；行号锚点按新源码重算。README 与本文档中"桌面端页面在 `dsh-app://app/`、`Origin: null`"的叙述按最新桌面端（2026-11-28 构建）更正——“主窗口加载 `http://127.0.0.1:<port>`，与网页端同源；`dsh-app://` 只剩 shell 自有页面（强制更新弹窗）与转发白名单”。
+- **测试**：`test/harness.mjs` 新增 `refuseRouteAuth` 开关；`test/smoke-test.mjs` 新增 5 组断言（路由 `auth` 策略逐路径、0.2.3 无 `requestRejection` 时的 `authGate`/日志、宿主拒绝 `auth` 字段时的回退注册）。全套自测：`verify` 86、`contract` 1564、`smoke` 445，**全部 0 failed**。
+
 ## 3.0.0
 
 **主题：移除内置浮层，侧边卡片只活在右栏。**
