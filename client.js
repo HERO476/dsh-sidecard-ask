@@ -162,7 +162,7 @@ window.__ModuleLoader__.load({
      * the Host and the module's `api.version` both read it, so a report can
      * never claim a generation the browser is not actually running.
      */
-    const CLIENT_VERSION = '3.0.1'
+    const CLIENT_VERSION = '3.0.2'
 
     /**
      * Tab kind served by the DSH native right rail (also its implementation id).
@@ -6315,7 +6315,7 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
                 h('div', { key: 'surface' }, `${t('diagSurface')}: ${state.surface}`),
                 h('div', { key: 'session' }, `${t('diagSession')}: ${state.sessionId ?? t('none')}`),
                 h('div', { key: 'zones' }, `${t('diagZones')}: ${state.zoneAnchors === false ? t('diagZonesMissing') : t('yes')}`),
-                h('div', { key: 'slots' }, `${t('diagSlots')}: ${Object.entries(state.slots).map(([k, v]) => `${k}=${v}`).join(' · ')}`),
+                h('div', { key: 'slots' }, `${t('diagSlots')}: ${Object.entries(state.slots).map(([k, v]) => `${k}=${v ?? '—'}`).join(' · ')}`),
                 // The side-card plugin's own report: which version is loaded and
                 // whether it advertises the capability this adapter needs.
                 h('div', { key: 'sidecard' }, `${t('diagSidecard')}: ${describeSurfaces()}`),
@@ -7922,14 +7922,27 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
          * @param {(slotKey: string) => {options: object, component: Function}} build
          * @param {(from: string, to: string) => void} [onFallback] - reported when
          *   a rung is skipped (the settings page shows the outcome).
+         * @param {(slotKey: string|null) => void} [onLive] - reported when a rung
+         *   actually reaches its registration callback, or with `null` when the
+         *   whole ladder was exhausted and nothing ever registered.
          * @returns {() => void} disposer for every rung and timer.
          */
-        const firstLiveSlot = (candidates, build, onFallback) => {
+        const firstLiveSlot = (candidates, build, onFallback, onLive) => {
           const injected = []
           const timers = new Set()
           const registrations = new Map()
           let activeIndex = Number.POSITIVE_INFINITY
           let disposed = false
+          // `undefined` (not `null`): `null` is the meaningful "nothing landed"
+          // value the exhausted ladder publishes.
+          let liveKey
+
+          /** Publish the rung that is actually registered (never a guess). */
+          const markLive = (key) => {
+            if (liveKey === key) return
+            liveKey = key
+            onLive?.(key)
+          }
 
           const takeOver = (index, disposeRegistration) => {
             if (disposed || index >= activeIndex) {
@@ -7951,6 +7964,8 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
             }
             activeIndex = index
             registrations.set(index, { dispose: disposeRegistration })
+            // Only now is the slot known to exist.
+            markLive(candidates[index])
           }
 
           const attempt = (index) => {
@@ -7970,8 +7985,13 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
               timers.delete(timer)
               if (disposed) return
               const next = candidates[index + 1]
-              if (next === undefined) return
               if (activeIndex <= index) return
+              if (next === undefined) {
+                // Every rung was tried and none registered: report the absence
+                // instead of leaving the optimistic first choice on the wire.
+                markLive(null)
+                return
+              }
               onFallback?.(key, next)
               attempt(index + 1)
             }, SLOT_PROBE_MS)
@@ -8021,9 +8041,17 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
           }, delay)
         }
 
-        /** Record which rung a registration actually landed on. */
+        /**
+         * Record which rung a registration actually landed on (`null` when the
+         * ladder was exhausted and nothing registered). Only the observed rung
+         * is published: the previous call site wrote the best rung before any
+         * registration existed, so a composition without any of the candidate
+         * slots reported one that was never mounted.
+         */
         const noteSlot = (name, key) => {
-          const slots = { ...(store.state.slots ?? {}), [name]: key }
+          const current = store.state.slots ?? {}
+          if (name in current && current[name] === key) return
+          const slots = { ...current, [name]: key }
           store.set({ slots })
           scheduleReport()
         }
@@ -8039,10 +8067,9 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
           }),
           (from, to) => {
             console.info(`[${PLUGIN_ID}] ${from} 不可用，浮层改挂 ${to}`)
-            noteSlot('overlay', to)
           },
+          key => noteSlot('overlay', key),
         ))
-        noteSlot('overlay', 'shell.overlay')
 
         disposers.push(firstLiveSlot(
           ['settings.section', 'settings.plugins.tab'],
@@ -8052,10 +8079,9 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
           }),
           (from, to) => {
             console.info(`[${PLUGIN_ID}] ${from} 不可用，设置页改挂 ${to}`)
-            noteSlot('settings', to)
           },
+          key => noteSlot('settings', key),
         ))
-        noteSlot('settings', 'settings.section')
 
         disposers.push(firstLiveSlot(
           ['conversation.input.right', 'conversation.input.left', 'conversation.composer.dock', 'conversation.input.dock'],
@@ -8065,10 +8091,9 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
           }),
           (from, to) => {
             console.info(`[${PLUGIN_ID}] ${from} 不可用，会话 id 采集改挂 ${to}`)
-            noteSlot('sessionProbe', to)
           },
+          key => noteSlot('sessionProbe', key),
         ))
-        noteSlot('sessionProbe', 'conversation.input.right')
 
         // ── side-card surfaces ───────────────────────────────────────────
         // The native right rail: its registry accepts tab types and its

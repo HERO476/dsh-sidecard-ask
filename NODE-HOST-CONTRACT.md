@@ -12,7 +12,7 @@
 
 1. **这个插件不是"可选 Node"**：它 import 了 `node:fs` / `node:os` / `node:path` / `node:net` / `node:tls`，用了全局 `Buffer` 与 `process.env`，并且把 Node 的 `(req, res)` 双流对象**直接当成契约**（`req.on('data'|'end'|'error')`、`res.write` 分块刷出 SSE）。**换宿主 = 换运行时语义，不是换 HTTP 框架。**
 2. **硬依赖只有两条链路**：①`webServer` 注册路由 + 这套 req/res 语义；②前端 `window.__ModuleLoader__` + React + 具名槽位。其余（`subagents` / `tools` / `connection` / `sidebarRightTabs` / `sidebarRight` / `betterSidebar`）**全是软依赖**：拿不到就降级，插件照跑。
-3. **最容易被忽略的一条**：`Buffer` 与 `Buffer.byteLength` 被用于响应体长度与请求体拼接（`index.js:1935`、`index.js:1900`）。任何宿主必须提供 UTF-8 字节语义的等价物，否则 `content-length` 一算错就会挂住连接。
+3. **最容易被忽略的一条**：`Buffer` 与 `Buffer.byteLength` 被用于响应体长度与请求体拼接（`index.js:1958`、`index.js:1923`）。任何宿主必须提供 UTF-8 字节语义的等价物，否则 `content-length` 一算错就会挂住连接。
 
 ---
 
@@ -40,7 +40,7 @@
 
 `[源码]`
 
-- 插件是 **ESM**（`package.json` `"type": "module"`），入口 `index.js` **没有 default 导出**：loader 认的是四个具名符号——`name`（`index.js:44`）、`inject`（`index.js:47`，硬依赖声明数组）、`PLUGIN_VERSION`（`index.js:50`），以及真正的入口函数 `apply(ctx, patchConfig)`（`index.js:3225`）。四者合起来就是 Cordis 的「模块对象形态」插件；照着找 `export default` 会一无所获。
+- 插件是 **ESM**（`package.json` `"type": "module"`），入口 `index.js` **没有 default 导出**：loader 认的是四个具名符号——`name`（`index.js:44`）、`inject`（`index.js:47`，硬依赖声明数组）、`PLUGIN_VERSION`（`index.js:50`），以及真正的入口函数 `apply(ctx, patchConfig)`（`index.js:3300`）。四者合起来就是 Cordis 的「模块对象形态」插件；照着找 `export default` 会一无所获。
 - 硬依赖声明：**只有** `webServer`
 
   ```js
@@ -86,7 +86,7 @@
 
 ### 4.1 注册形状
 
-`[源码]` `index.js:4074` 起（prefix/方法名解析在 `index.js:4122`）：
+`[源码]` `index.js:4149` 起（prefix/方法名解析在 `index.js:4196`）：
 
 ```js
 ctx.webServer.register({
@@ -128,7 +128,7 @@ ctx.webServer.register({ kind: 'exact', path: '/sidecard-ask/api/state', handler
 
 ### 4.3 请求体读取
 
-`[源码]` `index.js:1935` `readJsonBody`：
+`[源码]` `index.js:1958` `readJsonBody`：
 
 - 流式累积 chunk，累计超过 **`1 << 20` 字节（1 MiB）** 立即 `req.destroy()` 并抛 `{code:'too-large'}` → 客户端收 400。
 - **空体返回 `null`**（不是 `{}`，也不是错误）。
@@ -137,7 +137,7 @@ ctx.webServer.register({ kind: 'exact', path: '/sidecard-ask/api/state', handler
 
 ### 4.4 响应与错误形状
 
-`[源码]` `writeJson`（`index.js:1900`）设置的三个头是硬要求：
+`[源码]` `writeJson`（`index.js:1923`）设置的三个头是硬要求：
 
 ```
 content-type: application/json; charset=utf-8
@@ -145,7 +145,7 @@ cache-control: no-store
 content-length: Buffer.byteLength(body)     // UTF-8 字节数，不是字符串长度
 ```
 
-成功：`{"ok":true,"value":<任意>}`；失败：`{"ok":false,"error":{"code":"<token>","message":"<中文可读>"}}`（`writeError`，`index.js:1923`）。
+成功：`{"ok":true,"value":<任意>}`；失败：`{"ok":false,"error":{"code":"<token>","message":"<中文可读>"}}`（`writeError`，`index.js:1946`）。
 
 `[实测]` 线上真实响应（未登录访问）：
 
@@ -187,19 +187,19 @@ const API_METHODS = ['ping', 'diag', 'state', 'ask', 'cancel', 'config', 'reset'
 
 ### 5.2 两道闸门，顺序不可换
 
-`[源码]` `routeHandler`（`index.js:4074`）顺序是：**信任围栏 → 方法名校验 → ping/diag（免会话）→ 鉴权 → 写操作标记 → 业务**。
+`[源码]` `routeHandler`（`index.js:4149`）顺序是：**信任围栏 → 方法名校验 → ping/diag（免会话）→ 鉴权 → 写操作标记 → 业务**。
 
 > 2.3.3：`diag` 与 `ping` 在鉴权之前返回；其余一切方法都要过闸门 2。
 
 > 3.0.0（2026-11-30 适配）：为适配 0.2.3 的宿主路由鉴权，注册时显式声明 `auth` —— 仅 `ping`/`diag` 为 `anonymous`，其余为 `required`。这样"免会话"由宿主与插件**共同**保证：宿主在准入阶段跳过这两个端点的凭据检查，插件仍执行信任围栏与（`diag` 的）回环检查。旧宿主忽略该字段，行为不变。
 
-**闸门 1 · 信任围栏** `isTrustedRequest(req, trustedHosts)`（`index.js:1742`）—— 2.1.15 起真正的判定在
-`fenceVerdict(req, trustedHosts)`（`index.js:1799`），前者只是它的布尔外壳：
+**闸门 1 · 信任围栏** `isTrustedRequest(req, trustedHosts)`（`index.js:1765`）—— 2.1.15 起真正的判定在
+`fenceVerdict(req, trustedHosts)`（`index.js:1822`），前者只是它的布尔外壳：
 
 1. 必须有 `host` 头，且能构成合法 authority，否则拒（`reason: no-host` / `bad-host`）。
 2. `trustedHosts` 里带端口 → 比 `host:port` 全等；不带端口 → 只比 hostname。
 3. hostname 既非 loopback 又不在 `trustedHosts` → 拒（`untrusted-host`）。
-   - loopback 判定（`isLoopbackHostname`，`index.js:1554`）：`localhost`、`[::1]`、`127.x.y.z`（四段、每段 1–3 位数字且 ≤255）。**不含 `::ffff:127.0.0.1`、不含 `0.0.0.0`**。
+   - loopback 判定（`isLoopbackHostname`，`index.js:1577`）：`localhost`、`[::1]`、`127.x.y.z`（四段、每段 1–3 位数字且 ≤255）。**不含 `::ffff:127.0.0.1`、不含 `0.0.0.0`**。
 4. `sec-fetch-site: cross-site` → 拒（`cross-site`）。
 5. 有 `origin` → 必须与 `host` 的**完整 authority** 相同（端口不同即不同源）；无 `origin` → 放行。
    - `dsh-app://` 开头的 Origin（旧桌面外壳页自己的 origin）→ `desktop-origin`。
@@ -214,7 +214,7 @@ const API_METHODS = ['ping', 'diag', 'state', 'ask', 'cancel', 'config', 'reset'
 而 `dsh-app://app` 与 `Origin: null` **无法**用 `trustedHosts` 修好（条目会被解析成 authority，
 自定义 scheme 与不透明源都没有 host 可匹配），文案把人引向了错误的配置项。
 
-**闸门 2 · 会话认证** `authRejection(req)`（`index.js:3888`）—— 返回值语义是这份契约里最需要精确复制的一段：
+**闸门 2 · 会话认证** `authRejection(req)`（`index.js:3963`）—— 返回值语义是这份契约里最需要精确复制的一段：
 
 | `connection.requestRejection(req)` 返回 | 插件行为 |
 |---|---|
@@ -234,7 +234,7 @@ const API_METHODS = ['ping', 'diag', 'state', 'ask', 'cancel', 'config', 'reset'
 
 ## §6 R5 · SSE 契约
 
-`[源码]` `openSse`（`index.js:1991`）：
+`[源码]` `openSse`（`index.js:2014`）：
 
 响应头：
 
@@ -262,7 +262,7 @@ data: <JSON>\n
 
 ## §7 R6 · 子代理（两代 API 并存）
 
-`[源码]` `index.js:2132` `subagentsService()` / `usesActivationApi()` / `activationSpecShape()` / `startSubagent()`：
+`[源码]` `index.js:2176` `subagentsService()` / `usesActivationApi()` / `activationSpecShape()` / `startSubagent()`：
 
 - 服务被认为"可启动"的条件：`typeof service.start === 'function' || typeof service.startActivation === 'function'`。
 - **旧面（≤0.2.1-alpha.1）**：`service.start(provider, request)` → 返回 `{ id, localAgent?, result: Promise, dispose }`。
@@ -287,7 +287,7 @@ ctx.on('session/event', (session, event) => …)   // index.js:1710（event.type
 
 ## §8 R7 · 工具白名单
 
-`[源码]` `readOnlyToolFilter(ctx)`（`index.js:1517`）：
+`[源码]` `readOnlyToolFilter(ctx)`（`index.js:1540`）：
 
 - `ctx.get('tools')`；无服务或 `typeof tools.schemas !== 'function'` → 返回 `undefined`（= 不限制，子代理继承全量工具）。
 - `tools.schemas()` 抛错 → `undefined`。

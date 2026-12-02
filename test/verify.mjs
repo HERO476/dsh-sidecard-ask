@@ -25,7 +25,13 @@ report.equal(manifest.exports['.'], './index.js', 'root export is the host half'
 report.equal(manifest.exports['./client'], './client.js', 'client export is the browser half')
 report.equal(manifest.dsh.bundle.patch, './cordis.patch.yml', 'bundle patch declared')
 report.equal(manifest.dsh.client.platform, 'web', 'client half targets the web platform')
-report.equal(manifest.dsh.client.immediately, true, 'client half loads at boot (global listener)')
+// 3.0.2: NOT a stage-one (`immediately`) row. 0.2.3-alpha.3 rejects that
+// combination when the optional script isolation is enabled for the package
+// (`client-modules: ... cannot isolate scripts of a stage-one row`), aborting
+// client composition. The flag only controls prefetch timing — every row is
+// still created during boot — so dropping it keeps the UI behaviour and makes
+// the package isolation-compatible.
+report.ok(manifest.dsh.client.immediately !== true, 'client half is not a stage-one row (script-isolation compatible)')
 report.ok(Array.isArray(manifest.dsh.client.inject), 'client inject list present')
 report.equal(manifest.icon, './icon.svg', 'manifest icon declared')
 report.ok(typeof manifest.meta?.title === 'string' && manifest.meta.title !== '', 'display title present')

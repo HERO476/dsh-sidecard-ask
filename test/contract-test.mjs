@@ -3231,6 +3231,26 @@ report.ok(landedProbe !== undefined, 'the session probe ladder falls through as 
 report.equal(ladder.module.api.snapshot().slots.overlay, 'conversation.input.dock', 'the diagnostics record where the overlay landed')
 report.equal(ladder.module.api.snapshot().slots.settings, 'settings.plugins.tab', 'the diagnostics record the settings landing')
 
+// 3.0.2 (latest-compat audit N1): when a shell declares NONE of the candidate
+// slots, the self-report must say "nothing landed" — 3.0.1 wrote its optimistic
+// first choice before any registration callback existed, so `/state` claimed a
+// slot that was never mounted.
+const bareShell = loadClientModule({ fetchImpl: hostFetch, language: 'zh-CN' })
+const bareShellCtx = makeClientCtx({
+  absentSlots: [
+    'shell.overlay', 'conversation.input.dock', 'conversation.composer.dock',
+    'settings.section', 'settings.plugins.tab',
+    'conversation.input.right', 'conversation.input.left',
+  ],
+})
+bareShell.module.apply(bareShellCtx.ctx)
+// The longest ladder (4 rungs) settles its last timer 6s after apply.
+await new Promise(resolve => setTimeout(resolve, 6500))
+const bareSlots = bareShell.module.api.snapshot().slots
+report.equal(bareSlots.overlay, null, 'an exhausted overlay ladder reports null, not a slot that never existed')
+report.equal(bareSlots.settings, null, 'an exhausted settings ladder reports null as well')
+report.equal(bareSlots.sessionProbe, null, 'an exhausted session-probe ladder reports null as well')
+
 console.log('\nmain-conversation submit ladder')
 // The submit API moved inside the supported range (`retain` before
 // 0.1.6-alpha.2, `using` from then on), so every rung is probed at call time
@@ -4848,6 +4868,19 @@ console.log('\nfeedback: a complete environment beats a half-filled settings pag
   report.equal(envDescriptor.source, 'env', 'the descriptor names the environment')
   report.equal(envDescriptor.hasPassword, true, 'an environment password counts as a password')
   report.equal(envDescriptor.storedPassword, false, 'and is distinguished from one stored by the form')
+
+  // 3.0.2: an env-only setup used to publish `hasPassword: true` next to an
+  // empty `host`/`user`/`from` (those fields are the SETTINGS layer), which
+  // reads like a half-configured relay. The effective endpoint is now explicit.
+  const envOnlyDescriptor = host.describeSmtpSettings({}, completeEnv)
+  report.equal(envOnlyDescriptor.host, '', 'the settings layer stays empty for an env-only setup')
+  report.equal(envOnlyDescriptor.effective?.host, 'smtp.example.test', 'the effective host is reported')
+  report.equal(envOnlyDescriptor.effective?.port, 465, 'the effective port is reported')
+  report.equal(envOnlyDescriptor.effective?.secure, true, 'the effective TLS mode is reported')
+  report.equal(envOnlyDescriptor.effective?.user, 'owner@example.test', 'the effective user is reported')
+  report.equal(envOnlyDescriptor.effective?.from, 'owner@example.test', 'the effective From is reported')
+  const unresolvedDescriptor = host.describeSmtpSettings({}, {})
+  report.equal(unresolvedDescriptor.effective, null, 'nothing resolves: the effective endpoint is null')
   const pageDescriptor = host.describeSmtpSettings(
     { ...halfTyped, feedbackSmtpPass: 'from-the-page' },
     {},

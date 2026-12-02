@@ -466,8 +466,17 @@ export function makeSubagentEngine(options) {
             data: { turn: 1, step: 1, chunk: { type: 'reasoning-delta', index: 1, text: options.reasoningPrefix } },
           })
         }
+        if (options.errorText !== undefined) {
+          // 0.2.3-alpha.3 publishes the failure verbatim on `agent/error` and
+          // resolves the caller's result WITHOUT `diagnostic`, so the plugin
+          // has to read it from this event. Defer one macrotask: the real host
+          // emits after `startActivation` has returned, i.e. after the caller
+          // had a chance to subscribe.
+          await new Promise(resolve => setTimeout(resolve, 0))
+          emit('agent/error', { agent: frameAgent, turn: 1, step: 1, error: new Error(options.errorText) })
+        }
         if (options.stopReason !== undefined && options.stopReason !== 'completed') {
-          return { output: [], stopReason: options.stopReason, diagnostic: 'engine said no' }
+          return { output: [], stopReason: options.stopReason, ...(options.diagnostic === null ? {} : { diagnostic: 'engine said no' }) }
         }
         return {
           output: [{ type: 'text', text: frames.join('') }],

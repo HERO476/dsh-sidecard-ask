@@ -47,7 +47,7 @@ export const name = 'dsh-sidecard-ask'
 export const inject = ['webServer']
 
 /** Version of this plugin (kept in step with package.json by test/verify.mjs). */
-export const PLUGIN_VERSION = '3.0.1'
+export const PLUGIN_VERSION = '3.0.2'
 
 /** Route prefix of the plugin's own API. */
 export const ROUTE_PREFIX = '/sidecard-ask/api'
@@ -1043,12 +1043,21 @@ export function resolveSmtp(config = {}, env = process.env) {
 /**
  * The SMTP settings as the page may see them: everything except the password,
  * which is reduced to boolean facts.
+ *
+ * Two layers are reported, and mixing them was the 3.0.1 diagnostic defect:
+ * the flat `host`/`port`/`secure`/`starttls`/`user`/`from` fields are the
+ * SETTINGS layer (what `config.json` holds), while `source`/`hasPassword`
+ * describe the EFFECTIVE layer. With only `DSH_*_SMTP_URL` set, the flat fields
+ * were empty next to `hasPassword: true`, which reads like a half-configured
+ * relay. {@link effective} now carries the endpoint a send would actually use,
+ * so the two answers can no longer be mistaken for each other.
  */
 export function describeSmtpSettings(config = {}, env = process.env) {
   const resolved = resolveSmtp(config, env)
   const stored = typeof config.feedbackSmtpPass === 'string' && config.feedbackSmtpPass !== ''
   const source = resolved.ok === true ? resolved.source : ''
   return {
+    // ── settings layer (what the config file / page holds) ──
     host: typeof config.feedbackSmtpHost === 'string' ? config.feedbackSmtpHost.trim() : '',
     port: clampNumber(config.feedbackSmtpPort, 1, 65_535) ?? 465,
     secure: config.feedbackSmtpSecure !== false,
@@ -1060,16 +1069,30 @@ export function describeSmtpSettings(config = {}, env = process.env) {
     starttls: config.feedbackSmtpSecure === false && config.feedbackSmtpStarttls !== false,
     user: typeof config.feedbackSmtpUser === 'string' ? config.feedbackSmtpUser.trim() : '',
     from: typeof config.feedbackSmtpFrom === 'string' ? config.feedbackSmtpFrom.trim() : '',
+    // Whether the settings form itself holds a password (what "leave blank to
+    // keep it" refers to).
+    storedPassword: stored,
+    // ── effective layer (what a send actually uses) ──
     // True when a password is actually available to send with, from EITHER
     // layer. This used to read the config field only, so an operator who
     // exported the credentials got `configured: true` next to
     // `hasPassword: false` — a descriptor that contradicted itself and made a
     // working setup look broken in diagnostics.
     hasPassword: source === 'env' ? true : stored,
-    // Which layer the active credentials come from, and whether the settings
-    // form itself holds a password (what "leave blank to keep it" refers to).
+    // Which layer the active credentials come from ('' when neither resolves).
     source,
-    storedPassword: stored,
+    // The resolved endpoint, so a reader never has to combine the flat fields
+    // with `source` by hand. `null` when nothing resolves.
+    effective: resolved.ok === true
+      ? {
+          host: resolved.endpoint.host,
+          port: resolved.endpoint.port,
+          secure: resolved.endpoint.secure,
+          starttls: resolved.endpoint.starttls === true,
+          user: resolved.endpoint.user,
+          from: resolved.endpoint.from,
+        }
+      : null,
   }
 }
 
@@ -2098,6 +2121,17 @@ function createSideEngine(ctx, configOf) {
    * the one that speaks first.
    */
   const chunkListeners = new Set()
+  /**
+   * Subscribers fed by the global `agent/error` bridge.
+   *
+   * 0.2.3-alpha.3's `dsh-subagent` resolves a failed local child with
+   * `{output: [], stopReason: 'error'}` and DROPS the failure text: the
+   * diagnostic only exists on the thrown teardown error, not on the result the
+   * caller receives. The same failure is still published verbatim on the
+   * process-local `agent/error` event (`{agent, turn, step, error}`), so the
+   * ask path captures it there and reports it instead of a bare "error".
+   */
+  const errorListeners = new Set()
   let disposed = false
 
   ctx.effect(() => ctx.on('agent/assistant-stream', (payload) => {
@@ -2120,6 +2154,16 @@ function createSideEngine(ctx, configOf) {
       }
     }
   }), 'sidecard-ask: durable chunk bridge')
+
+  ctx.effect(() => ctx.on('agent/error', (payload) => {
+    for (const listener of [...errorListeners]) {
+      try {
+        listener(payload)
+      } catch (error) {
+        ctx.logger?.warn?.('[sidecard-ask] error listener failed:', error)
+      }
+    }
+  }), 'sidecard-ask: agent error bridge')
 
   /**
    * The optional subagents service, or undefined.
@@ -2798,6 +2842,27 @@ function createSideEngine(ctx, configOf) {
       })
 
       const childId = run.id
+      /**
+       * Failure texts the host published for THIS child. The terminal result
+       * may carry none (0.2.3-alpha.3 drops it), so the process-local
+       * `agent/error` event is the only place the reader can learn WHY.
+       */
+      const agentErrors = []
+      const errorText = (value) => {
+        const message = value !== null && typeof value === 'object' && typeof value.message === 'string'
+          ? value.message
+          : String(value ?? '')
+        return message.replace(/\s+/g, ' ').trim().slice(0, 400)
+      }
+      const onAgentError = (payload) => {
+        const agent = payload?.agent
+        const sameAgent = agent === run.localAgent
+          || (agent !== undefined && agent?.session?.id === childId)
+        if (!sameAgent) return
+        const text = errorText(payload?.error)
+        if (text === '' || agentErrors.includes(text) || agentErrors.length >= 4) return
+        agentErrors.push(text)
+      }
       const onFrame = (payload) => {
         const frame = payload?.frame
         if (frame === undefined) return
@@ -2858,9 +2923,11 @@ function createSideEngine(ctx, configOf) {
       }
       streamListeners.add(onFrame)
       chunkListeners.add(onChunk)
+      errorListeners.add(onAgentError)
       detach = () => {
         streamListeners.delete(onFrame)
         chunkListeners.delete(onChunk)
+        errorListeners.delete(onAgentError)
       }
 
       // A provider that ignores its abort signal would otherwise hold this
@@ -2903,14 +2970,21 @@ function createSideEngine(ctx, configOf) {
         // is the usual reason, and the message says so instead of leaving the
         // reader with a bare English stop reason.
         const blocked = stopReason === 'refusal'
+        // Fall back to the process-local failure text when the result carries
+        // none (0.2.3-alpha.3's subagent drops `diagnostic`).
+        const failureDetail = result?.diagnostic !== undefined
+          ? String(result.diagnostic)
+          : agentErrors.join('；')
         sink.send('error', {
           id,
           code: blocked ? 'blocked-step' : (stopReason === 'aborted' ? 'aborted' : 'engine-error'),
           message: blocked
-            ? `子代理的这一步被宿主拒绝执行（未发起模型请求），常见原因是发起它的会话或其祖先会话已被归档；请在未归档的会话里追问，或改到主对话${result?.diagnostic !== undefined ? `（${String(result.diagnostic)}）` : ''}`
+            ? `子代理的这一步被宿主拒绝执行（未发起模型请求），常见原因是发起它的会话或其祖先会话已被归档；请在未归档的会话里追问，或改到主对话${failureDetail !== '' ? `（${failureDetail}）` : ''}`
             : stopReason === 'aborted'
               ? '作答被取消或超时'
-              : `作答失败（${stopReason}）${result?.diagnostic !== undefined ? `：${String(result.diagnostic)}` : ''}`,
+              : `作答失败（${stopReason}）${failureDetail !== ''
+                ? `：${failureDetail}`
+                : '：宿主没有返回失败原因；请检查当前会话选择的模型与凭据，或改用主对话作答'}`,
           retryable: blocked || stopReason === 'aborted',
           fallback: 'main',
           stopReason,
@@ -3042,6 +3116,7 @@ function createSideEngine(ctx, configOf) {
     // 第二个流来源的订阅者也要清：只清 streamListeners 会在插件卸载后
     // 留下仍被 `session/event` 桥持有的闭包（它捕获了整个 engine 状态）。
     chunkListeners.clear()
+    errorListeners.clear()
   }
 
   return { ask, cancel, dispose, capabilities }

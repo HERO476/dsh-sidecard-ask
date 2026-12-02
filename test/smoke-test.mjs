@@ -909,6 +909,31 @@ report.ok(
 )
 report.equal(blockedAsk.events().at(-1).data.fallback, 'main', 'the blocked step offers the main-chat fallback')
 
+// 3.0.2: 0.2.3-alpha.3's subagent resolves a failed child with no `diagnostic`.
+// The same failure is published verbatim on `agent/error`; the card must show
+// it instead of the bare stop reason.
+const silentFailure = await boot({
+  engineOptions: { stopReason: 'error', diagnostic: null, errorText: '401 invalid api key', frames: [] },
+})
+const silentAsk = await callRoute(silentFailure.harness, '/ask', {
+  body: { id: 'ask-silent', question: 'q', selection: 'text' },
+})
+report.equal(silentAsk.events().at(-1).data.code, 'engine-error', 'a failed child is an engine error')
+report.ok(
+  silentAsk.events().at(-1).data.message.includes('401 invalid api key'),
+  'the agent/error text replaces the dropped diagnostic',
+)
+
+// Neither source carries a reason: name that fact instead of printing "error".
+const bareFailure = await boot({ engineOptions: { stopReason: 'error', diagnostic: null, frames: [] } })
+const bareFailureAsk = await callRoute(bareFailure.harness, '/ask', {
+  body: { id: 'ask-bare-failure', question: 'q', selection: 'text' },
+})
+report.ok(
+  bareFailureAsk.events().at(-1).data.message.includes('宿主没有返回失败原因'),
+  'a failure with no reason says so and points at the model/credentials',
+)
+
 const emptyQuestion = await callRoute(a.harness, '/ask', { body: { id: 'x', question: '   ', selection: 'text' } })
 report.equal(emptyQuestion.events().at(-1).data.code, 'bad-request', 'an empty question is refused')
 // 2.2.1: an empty selection is a legitimate request now. On a phone there is

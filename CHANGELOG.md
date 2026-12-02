@@ -1,5 +1,25 @@
 # Changelog
 
+## 3.0.2
+
+**主题：修复 2026-12-02 兼容性审计在 3.0.1 上确认的 4 条问题（3 条插件侧 + 1 条宿主侧兜底）。**
+
+审计对象：桌面端最新安装内置 `@deepseek-ai/dsh` 0.2.3-alpha.2、网页端 stable 0.2.2-rc.5、网页端 alpha 0.2.3-alpha.3。
+
+### 修复
+
+- **`/state` 的 SMTP 自述混用「设置层」与「生效层」（N1）**：只通过环境变量提供凭据时，`capabilities.feedback.smtp` 会给出 `hasPassword: true` 而 `host`/`user`/`from` 全空，读起来像半套配置。现在扁平字段明确是设置层，新增 `effective: {host, port, secure, starttls, user, from}` 表示实际发信使用的端点（无解时为 `null`）。`hasPassword`/`source`/`storedPassword` 语义不变，客户端不读该对象，无 UI 变更。
+- **客户端的槽位自报是「乐观值」（N2）**：`firstLiveSlot` 在注册回调发生之前就写入首选项，若整条候选链都不存在，`/state.client.slots` 会报一个从未挂载的槽位。现在只在注册真正落地时记录；整条链耗尽则记 `null`（诊断页显示 `—`）。
+- **`dsh.client.immediately: true` 与 0.2.3-alpha.3 的可选脚本隔离互斥（N3）**：宿主在 `immediately` 行开启 `__unstable_enable_client_isolation: 'script'` 时直接抛错并中止客户端组合。该字段只影响预取时机（所有 row 仍在启动时创建），已从 `package.json` 移除；在 alpha.3 真机上确认插件仍正常激活（触发条、设置页、`slots` 自报均正常）。
+- **宿主丢弃 `diagnostic` 时卡片只剩「作答失败（error）」（N4，宿主侧问题的插件兜底）**：0.2.3-alpha.3 的 `dsh-subagent` 对失败的本地子代理只返回 `{output: [], stopReason: 'error'}`，失败原因只出现在 `agent/error` 事件里。插件现在桥接该事件，按子代理归属收集失败文本；结果里没有 `diagnostic` 时用它填充错误消息。两者都没有时，消息改为明确说明「宿主没有返回失败原因」并提示检查模型/凭据或改用主对话，不再只印一个 `error`。
+
+### 验证
+
+- 真机（隔离 `DSH_HOME` + 真实 `dsh web` 0.2.3-alpha.3，装入 3.0.2）：`/state` 返回 `smtp.effective.host = "smtp.qq.com"`（设置层为空）、客户端 `slots` 为实际落点 `shell.overlay` / `settings.section` / `conversation.input.right`、`authGate: "host-gate"`；浏览器中划词触发条与设置页分节正常，控制台无插件错误。
+- 隔离宿主没有模型凭据：`/ask` 因无活动会话返回 `no-parent`，**N4 的端到端模型失败场景未在真机复现**，由 smoke 用例按 alpha.3 的结果/事件形状覆盖。
+- 全套自测：`verify` 86、`contract` 1574、`smoke` 448，**全部 0 failed**。
+- `NODE-HOST-CONTRACT.md` 的源码行号锚点按新源码重算。
+
 ## 3.0.1
 
 **主题：适配 DSH 0.2.3 的宿主管道鉴权，修掉 2.3.4/3.0.0 在最新宿主上的两处契约漂移。**
