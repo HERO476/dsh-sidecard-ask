@@ -32,12 +32,12 @@
  * @module dsh-sidecard-ask/host
  */
 
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import net from 'node:net'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import tls from 'node:tls'
 
 /** Plugin id: the bundle row id, the Client module id, and the log tag. */
@@ -47,7 +47,7 @@ export const name = 'dsh-sidecard-ask'
 export const inject = ['webServer']
 
 /** Version of this plugin (kept in step with package.json by test/verify.mjs). */
-export const PLUGIN_VERSION = '3.0.2'
+export const PLUGIN_VERSION = '3.0.3'
 
 /** Route prefix of the plugin's own API. */
 export const ROUTE_PREFIX = '/sidecard-ask/api'
@@ -253,6 +253,25 @@ export const HISTORY_TURNS = 6
  */
 const HISTORY_TURN_Q_CHARS = 500
 const HISTORY_TURN_A_CHARS = 4000
+
+/**
+ * Config keys 3.0.0 retired when the built-in floating layer went away.
+ *
+ * These are NOT "unknown keys". A user upgrading from 2.x still has them in
+ * `<DSH_HOME>/sidecard-ask/config.json`, and `sanitizeLayer` drops unknown keys
+ * in silence — so the values stayed on disk forever, the settings page never
+ * showed them, and nothing anywhere said why. CHANGELOG 3.0.0 promised these
+ * four keys "会被忽略并记入 `problems`", and they were not recorded.
+ *
+ * The value of each entry is the advice appended to `/state.problems`, written
+ * so the user can act on it without reading the changelog.
+ */
+const RETIRED_KEYS = {
+  floatMode: '3.0.0 起不再有内置浮层，该键已失效（卡片只活在右栏），请从配置文件删除',
+  floatMaxWidth: '3.0.0 起不再有内置浮层，该键已失效（卡片只活在右栏），请从配置文件删除',
+  dockRail: '3.0.0 起不再有内置浮层，该键已失效（卡片只活在右栏），请从配置文件删除',
+  autoExpandOnDone: '3.0.0 起不再有内置浮层，该键已失效（卡片只活在右栏），请从配置文件删除',
+}
 
 /** Allowed values per enum key; anything else falls back to the default. */
 const ENUMS = {
@@ -492,6 +511,13 @@ export function sanitizeQuickActions(raw, problems = []) {
 export function sanitizeLayer(raw, problems = []) {
   const out = {}
   if (raw === null || typeof raw !== 'object') return out
+  // Retired keys are reported, not silently dropped: the value is still in the
+  // file, the UI cannot show it, and "ignored" without a note is exactly the
+  // failure mode 2.3.3 (RB2) fixed for `feedbackSmtpHost`.
+  for (const [key, advice] of Object.entries(RETIRED_KEYS)) {
+    if (raw[key] === undefined) continue
+    problems.push(`${key}: ${advice}`)
+  }
   for (const [key, allowed] of Object.entries(ENUMS)) {
     const value = raw[key]
     if (value === undefined) continue
@@ -860,6 +886,26 @@ export function maskEmail(raw) {
   return `${value.slice(0, 1)}***${value.slice(at)}`
 }
 
+/**
+ * Reduce an absolute config path to a `<DSH_HOME>`-relative label.
+ *
+ * `/state` answers on a `fence-only` composition — one with no host auth at all
+ * — so the absolute path was handing any local process the OS user name and the
+ * install layout. The settings page only needs to say where the file is, and
+ * `<DSH_HOME>/sidecard-ask/config.json` says exactly that to a user who knows
+ * their own home while telling a stranger nothing.
+ * @param {unknown} fullPath - the real path the plugin loaded or would write.
+ * @returns {string} a home-relative label, or '' when there is no path.
+ */
+export function redactConfigPath(fullPath) {
+  if (typeof fullPath !== 'string' || fullPath === '') return ''
+  const parts = fullPath.split(/[\\/]+/).filter(part => part !== '')
+  if (parts.length === 0) return ''
+  const file = parts[parts.length - 1]
+  const dir = parts.length >= 2 ? parts[parts.length - 2] : undefined
+  return dir === undefined ? `<DSH_HOME>/${file}` : `<DSH_HOME>/${dir}/${file}`
+}
+
 /** Count code points: a 120-emoji title is 120 characters to the author. */
 function codePoints(text) {
   return Array.from(text).length
@@ -1067,7 +1113,10 @@ export function describeSmtpSettings(config = {}, env = process.env) {
     // here for a reader who is already editing config, not as a pointer to a
     // switch that does not exist.
     starttls: config.feedbackSmtpSecure === false && config.feedbackSmtpStarttls !== false,
-    user: typeof config.feedbackSmtpUser === 'string' ? config.feedbackSmtpUser.trim() : '',
+    // 3.0.3 (security review S6): masked. `/state` answers on a `fence-only`
+    // composition (no host auth), and the SMTP user is very often the account's
+    // mailbox — an identity the page does not need in full to recognise itself.
+    user: maskEmail(typeof config.feedbackSmtpUser === 'string' ? config.feedbackSmtpUser.trim() : ''),
     from: typeof config.feedbackSmtpFrom === 'string' ? config.feedbackSmtpFrom.trim() : '',
     // Whether the settings form itself holds a password (what "leave blank to
     // keep it" refers to).
@@ -1089,8 +1138,8 @@ export function describeSmtpSettings(config = {}, env = process.env) {
           port: resolved.endpoint.port,
           secure: resolved.endpoint.secure,
           starttls: resolved.endpoint.starttls === true,
-          user: resolved.endpoint.user,
-          from: resolved.endpoint.from,
+          user: maskEmail(resolved.endpoint.user),
+          from: maskEmail(resolved.endpoint.from),
         }
       : null,
   }
@@ -1539,7 +1588,14 @@ export function profileSource(profile = hostProfileName) {
  */
 export function readOnlyToolFilter(ctx) {
   const tools = ctx.get('tools')
-  if (tools === undefined || typeof tools.schemas !== 'function') return undefined
+  // 3.0.3 (reality-check P2-2): "no tools service" and "a tools service with no
+  // `schemas()`" are different facts with different fixes, and 0.2.3-alpha.3 is
+  // the second one — its `ToolsService` dropped `schemas()` entirely. Returning
+  // a bare `undefined` for both made the refusal text blame the provider ("this
+  // host offers no agentPreset") on a host that DOES offer one, sending the user
+  // to the wrong setting. The reason is named separately so it can be worded.
+  if (tools === undefined) return undefined
+  if (typeof tools.schemas !== 'function') return { blocked: 'no-tool-registry' }
   let known
   try {
     known = tools.schemas()
@@ -1617,6 +1673,14 @@ export function isLoopbackAddress(address) {
 }
 
 /**
+ * Headers that prove the hop we see is a proxy or tunnel, not the caller.
+ *
+ * Checked case-insensitively by node itself (node lower-cases incoming header
+ * names), so a literal list of lower-case names is enough.
+ */
+const FORWARDED_HEADERS = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip', 'x-client-ip']
+
+/**
  * Whether a request may use the session-free `/diag` endpoint.
  *
  * 2.3.4 decided this from the `Host` header alone, and the Host header is
@@ -1631,6 +1695,20 @@ export function isLoopbackAddress(address) {
  * @returns {boolean} true when the request came from this machine.
  */
 export function isLoopbackRequest(req) {
+  // A reverse proxy or tunnel running ON this machine connects from 127.0.0.1
+  // and rewrites `Host` to the origin authority, so the peer test below answers
+  // "local" for what is really a PUBLIC request. That was the 3.0.1 regression:
+  // `/diag` became `auth: anonymous` in that release, and any `ngrok` /
+  // `cloudflared` / nginx `proxy_pass` / frp exposure then served the diagnostic
+  // surface to the internet with no credential at all.
+  //
+  // Any forwarding header means the hop we can see is not the caller — refuse
+  // rather than trust the peer address. `/diag` exists for a headless run on the
+  // same box; those never send these headers, which is why the cost is zero.
+  const headers = req?.headers ?? {}
+  for (const header of FORWARDED_HEADERS) {
+    if (headers[header] !== undefined) return false
+  }
   const peer = req?.socket?.remoteAddress ?? req?.connection?.remoteAddress
   if (typeof peer === 'string' && peer !== '') return isLoopbackAddress(peer)
   const raw = req?.headers?.host
@@ -1641,6 +1719,40 @@ export function isLoopbackRequest(req) {
   } catch {
     return false
   }
+}
+
+/**
+ * Normalise an inet_aton-style IPv4 literal to dotted-quad, or `undefined`.
+ *
+ * The kernel (and node's resolver) accept four spellings that look nothing
+ * alike: `127.0.0.1`, the bare integer `2130706433`, hex `0x7f000001`, and
+ * octal-prefixed `0251.0376.0251.0376`. Only the dotted form reached the range
+ * table, so the literal layer answered `false` for the other three.
+ * @param {string} input - a candidate host, already trimmed and lower-cased.
+ * @returns {string|undefined} dotted quad, or undefined when this is not an address.
+ */
+function parseInetAton(input) {
+  if (input === '' || input.includes(':')) return undefined
+  const parts = input.split('.')
+  if (parts.length === 0 || parts.length > 4) return undefined
+  const numbers = []
+  for (const part of parts) {
+    let value
+    if (/^0x[0-9a-f]+$/.test(part)) value = Number.parseInt(part.slice(2), 16)
+    else if (part.length > 1 && /^0[0-7]+$/.test(part)) value = Number.parseInt(part, 8)
+    else if (/^\d+$/.test(part)) value = Number(part)
+    else return undefined
+    if (!Number.isInteger(value) || value < 0) return undefined
+    numbers.push(value)
+  }
+  // Every part but the last fills one byte; the last fills the remainder.
+  const tail = numbers.pop()
+  const capacity = 256 ** (4 - numbers.length)
+  if (numbers.some(octet => octet > 255) || tail >= capacity) return undefined
+  let packed = tail
+  numbers.forEach((octet, index) => { packed += octet * 256 ** (3 - index) })
+  if (packed > 0xffffffff) return undefined
+  return `${(packed >>> 24) & 0xff}.${(packed >>> 16) & 0xff}.${(packed >>> 8) & 0xff}.${packed & 0xff}`
 }
 
 /**
@@ -1670,6 +1782,16 @@ export function isReservedRelayHost(host) {
   const bare = value.startsWith('[') && value.endsWith(']') ? value.slice(1, -1) : value
   if (bare === 'localhost' || bare.endsWith('.localhost')) return false
   if (bare === '::1' || bare === '0:0:0:0:0:0:0:1') return false
+  // Dotted-quad is not the only spelling the kernel accepts. `2130706433`,
+  // `0x7f000001` and `0251.0376.0251.0376` are all inet_aton forms and all
+  // resolve, but the literal layer answered `false` for every one of them — the
+  // private-target refusal then rested entirely on the send-time resolver. That
+  // fallback is real, so this was never exploitable; a single layer is still
+  // thinner than the comment claims, so both layers now judge the same address.
+  const aton = parseInetAton(bare)
+  // Guard against re-entering with the identical string: a plain dotted quad
+  // normalises to itself, and recursing on it would loop forever.
+  if (aton !== undefined && aton !== bare) return isReservedRelayHost(aton)
   const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(bare)
   if (ipv4 !== null) {
     const octets = [Number(ipv4[1]), Number(ipv4[2]), Number(ipv4[3]), Number(ipv4[4])]
@@ -1755,6 +1877,21 @@ export async function assertRelayTargetAllowed(host, deps = {}) {
   // close). Every address in `list` passed, so taking the first is faithful to
   // the verdict; `undefined` (no entries) cannot happen here — it is refused above.
   return { ok: true, reason: '', address: list[0]?.address }
+}
+
+/**
+ * Whether the operator has explicitly opted into a reserved/internal SMTP relay.
+ *
+ * 3.0.3 (security review S3): `resolveSmtp` treats the environment as an escape
+ * hatch, and `/feedback` used to read that as "skip every target check". An
+ * environment variable is set by scripts, CI and packaged launchers as often as
+ * by a human, so silence is not consent. The exemption now needs this switch.
+ * @param {Record<string, string|undefined>} [env] - the process environment.
+ * @returns {boolean} true when the operator opted in.
+ */
+export function smtpInternalRelayAllowed(env = process.env) {
+  const raw = env?.DSH_SIDECARD_SMTP_ALLOW_INTERNAL
+  return typeof raw === 'string' && /^(?:1|true|yes|on)$/i.test(raw.trim())
 }
 
 /**
@@ -2773,12 +2910,22 @@ function createSideEngine(ctx, configOf) {
       const guardInForce = verdict.guardInForce
       if (config.sideTools === 'readonly' && !guardInForce) {
         const blocked = toolFilter !== undefined && toolFilter.blocked !== undefined
+          ? toolFilter.blocked
+          : undefined
+        // Three causes, three fixes (3.0.3 / reality-check P2-2). The middle one
+        // is the 0.2.3-alpha.3 shape: the tool registry is gone, so the ONLY
+        // remaining carrier is a configured `sideAgentPreset` — the host does
+        // offer presets, and telling the user it does not sends them to the
+        // wrong setting.
+        const message = blocked === 'no-tool-registry'
+          ? '这台宿主没有暴露工具注册表（tools.schemas 已移除），无法构造只读工具白名单：请在设置里配置 sideAgentPreset，或把 sideTools 改为 inherit，已拒绝本次作答'
+          : blocked === 'no-readonly-guard'
+            ? '这台宿主的工具注册表里认不出任何只读工具，无法保证侧边作答只读，已拒绝本次作答'
+            : '这台宿主既没有配置 sideAgentPreset，也不认 toolFilter：侧边作答会继承主对话的全部工具，已拒绝本次作答'
         sink.send('error', {
           id,
-          code: blocked ? 'no-readonly-guard' : 'readonly-unavailable',
-          message: blocked
-            ? '这台宿主的工具注册表里认不出任何只读工具，无法保证侧边作答只读，已拒绝本次作答'
-            : '这台宿主没有只读工具载体（不提供 agentPreset，也不认 toolFilter），侧边作答会继承主对话的全部工具，已拒绝本次作答',
+          code: blocked === undefined ? 'readonly-unavailable' : blocked,
+          message,
           retryable: false,
           fallback: 'main',
         })
@@ -3242,10 +3389,51 @@ function backupIfDroppingKeys(path, data, logger) {
       /* best effort — a failed chmod must not lose the backup */
     }
     logger?.warn?.(`[sidecard-ask] 保存会丢弃未知配置项（${lost.join(', ')}），已备份到 ${backup}`)
+    pruneBackups(path, logger)
     return backup
   } catch (error) {
     logger?.warn?.('[sidecard-ask] 备份配置失败：', error?.message ?? error)
     return undefined
+  }
+}
+
+/**
+ * How many config backups survive a prune (3.0.3, security review S5).
+ *
+ * Each backup carries the same secrets as the live file — the SMTP password
+ * included — and nothing ever removed one. A user who upgrades, downgrades and
+ * upgrades again accumulates an unbounded pile of password copies; on Windows
+ * `chmod 0o600` is a no-op, so the only real protection is the profile ACL, and
+ * a dozen stale copies of it is a wider surface than one. Five is enough to
+ * cover the upgrade/downgrade round trip this backup exists for.
+ */
+const BACKUP_KEEP = 5
+
+/**
+ * Delete all but the newest {@link BACKUP_KEEP} backups of one config file.
+ *
+ * Best effort: a failed unlink must never fail the save that triggered it.
+ * @param {string} path - the live config file whose backups are pruned.
+ * @param {object} [logger] - optional ctx.logger.
+ */
+function pruneBackups(path, logger) {
+  try {
+    const dir = dirname(path)
+    const prefix = `${basename(path)}.bak-`
+    const names = readdirSync(dir).filter(name => name.startsWith(prefix)).sort()
+    const stale = names.slice(0, Math.max(0, names.length - BACKUP_KEEP))
+    for (const name of stale) {
+      try {
+        rmSync(join(dir, name), { force: true })
+      } catch {
+        /* best effort */
+      }
+    }
+    if (stale.length > 0) {
+      logger?.info?.(`[sidecard-ask] 清理 ${stale.length} 份旧配置备份（保留最近 ${BACKUP_KEEP} 份）`)
+    }
+  } catch (error) {
+    logger?.warn?.('[sidecard-ask] 清理旧配置备份失败：', error?.message ?? error)
   }
 }
 
@@ -3330,7 +3518,13 @@ export function apply(ctx, patchConfig) {
     ? migrateConfigLayer(persisted.data, persisted.schemaVersion ?? 0, line => persistedNotes.push(line))
     : undefined
   let state = normalizeConfig(patchConfig, persistedLayer)
-  let userLayer = persisted.present ? sanitizeLayer(persistedLayer, persistedNotes) : {}
+  // 3.0.3 (reality-check P2-1): `persistedNotes` used to be handed to BOTH the
+  // migration pass and this sanitiser, while `normalizeConfig` had already
+  // collected the persisted layer's own notes — so every ignored value appeared
+  // TWICE in `/state.problems` (an upgrading user with four retired keys saw
+  // eight lines). The throwaway collector below drops the duplicate: that
+  // verdict is already in `state.problems`, and only the migration notes are new.
+  let userLayer = persisted.present ? sanitizeLayer(persistedLayer, []) : {}
   // Migration/downgrade notes reach the operator through the same channel as
   // every other "this value was ignored" line, instead of only the log file.
   if (persistedNotes.length > 0) state.problems = [...state.problems, ...persistedNotes]
@@ -3587,12 +3781,12 @@ export function apply(ctx, patchConfig) {
         // Computed live: a save in this process must be reflected immediately.
         persisted: Object.keys(userLayer).length > 0,
         persistedAtBoot: persistedBoot.present && Object.keys(sanitizeLayer(persistedBoot.data)).length > 0,
-        persistedPath: persisted.path,
+        persistedPath: redactConfigPath(persisted.path),
         persistedError: persisted.error,
         // Set only on the first boot after a profile-scoped file was
         // introduced: the settings were inherited from the old shared file and
         // will be re-saved into the scoped one on the next save.
-        persistedInheritedFrom: persisted.inheritedFrom,
+        persistedInheritedFrom: redactConfigPath(persisted.inheritedFrom),
         // Which control actually protects this API: the host's own gate, or the
         // loopback/bind fence alone. A `fence-only` host must not trust its own
         // LAN bind address (see `trustedHostsOf`), so surfacing it is what makes
@@ -3722,7 +3916,21 @@ export function apply(ctx, patchConfig) {
     // socket still landed on 10.x. The judged address is now the address the
     // socket connects to (`connectHost`), with the original name kept for TLS
     // SNI so certificate validation still names the relay.
-    const target = smtp.source === 'env'
+    // 3.0.3 (security review S3): the blanket `source === 'env'` exemption is
+    // gone. It skipped BOTH layers — the literal table and the resolver — so
+    // `DSH_SIDECARD_SMTP_URL` naming `169.254.169.254` or `10.x` reached the
+    // socket while every filter the config layer applies was bypassed, and
+    // `/state` still said `configured: true`. The environment is still an
+    // operator escape hatch, but it now has to SAY SO:
+    // `DSH_SIDECARD_SMTP_ALLOW_INTERNAL=1` is the only way to reach a reserved
+    // target, and taking it is logged at warn every send.
+    const envRelayExempt = smtp.source === 'env' && smtpInternalRelayAllowed(process.env)
+    if (envRelayExempt) {
+      ctx.logger?.warn?.(
+        `[sidecard-ask] DSH_SIDECARD_SMTP_ALLOW_INTERNAL 生效：${smtp.endpoint.host} 不做内网/保留段复检`,
+      )
+    }
+    const target = envRelayExempt
       ? { ok: true, reason: '', address: undefined }
       : await assertRelayTargetAllowed(smtp.endpoint.host)
     if (target.ok !== true) {
@@ -3960,6 +4168,20 @@ export function apply(ctx, patchConfig) {
     return connection !== undefined && typeof connection.requestRejection === 'function' ? connection : undefined
   }
   let authGateNoted = false
+  /**
+   * Why a state-changing write is refused when the host has no session service.
+   *
+   * 3.0.3 (security review S1): `fence-only` was being read — by the code, by
+   * `/state`, and by the operator — as "a weaker gate". It is not a gate at all.
+   * `Origin` and `Host` are both written by the caller, so a local process sets
+   * them to each other and the fence answers ok; the measured `GET /state` did
+   * not even need the forge. The settings page keeps working (a real host gate
+   * is what a real host mounts) and the diagnostic surface stays reachable, but
+   * nothing that changes state gets through without a host credential.
+   */
+  const NO_HOST_AUTH_MESSAGE =
+    '未检测到宿主会话鉴权（authGate: fence-only）：该组合下写操作一律拒绝。'
+    + '请升级宿主，或从带 authGate 的页面对插件做设置；/ping、/diag 与只读 /state 仍可用'
   const authRejection = req => {
     const connection = connectionService()
     if (connection === undefined) {
@@ -4065,6 +4287,17 @@ export function apply(ctx, patchConfig) {
       // `host-gate` = the host session gate is mounted; `fence-only` = the
       // loopback/Origin fence is the entire model.
       authGate: gate ? 'host-gate' : 'fence-only',
+      // 3.0.3 (architecture review A1): whether the host ACCEPTED the `auth`
+      // declaration this plugin sent. `authGate` above says a gate is mounted;
+      // this says the gate knows about these routes. When it is `refused`, the
+      // fence is doing all the work no matter what `authGate` reads.
+      authPolicy,
+      // 3.0.3 (architecture review A9): `routesRegistered` counts REGISTRATIONS,
+      // and the prefix shape registers one object for every endpoint — the live
+      // host answered `1` next to nine working methods. This names the methods
+      // the dispatcher actually serves, so the two numbers cannot be misread as
+      // "one endpoint is alive".
+      endpoints: API_METHODS.length,
       // The exact condition, not an optimistic boolean: a request that names no
       // page is delegated ONLY when the gate is mounted AND it accepts that
       // request's credential. This endpoint cannot know the credential state of
@@ -4073,7 +4306,7 @@ export function apply(ctx, patchConfig) {
       // 2.3.3 (architecture review RB3): a third field `gateMounted` repeated the
       // same boolean, giving two places to drift from the tests. `authGate`
       // already carries the existence fact.
-      fenceDelegation: gate ? 'credential-gated' : 'disabled',
+      fenceDelegation: gate && authPolicy !== 'refused' ? 'credential-gated' : 'disabled',
       // 2.3.3 (security review handoff): the verdict is reduced to what a
       // headless reader actually needs. `requested` restated `effective` as a
       // boolean and `carrier` named the host's provider shape — both were free
@@ -4251,6 +4484,17 @@ export function apply(ctx, patchConfig) {
     // Cross-site pages cannot set a custom header without a CORS preflight this
     // API never answers, so this stops a form/img-style request and any local
     // page that merely guesses the route. `/state` is exempt: it is a read.
+    //
+    // 3.0.3 (security review S1): on a `fence-only` composition the marker alone
+    // is not a boundary — a local process sends it too. State-changing verbs are
+    // refused outright there; the marker check below still runs for the shapes
+    // that do have a host gate, where it keeps form/img-style CSRF out.
+    if (unauthorized === undefined && hostConnectionService() === undefined
+      && req.method === 'POST' && method !== 'state') {
+      ctx.logger?.warn?.(`[sidecard-ask] fence-only 组合拒绝写操作：${method}`)
+      writeError(res, 403, 'no-host-auth', NO_HOST_AUTH_MESSAGE, {}, { reason: 'fence-only' })
+      return
+    }
     if (req.method === 'POST' && method !== 'state' && req.headers[CSRF_HEADER] !== '1') {
       writeError(
         res,
@@ -4331,10 +4575,27 @@ export function apply(ctx, patchConfig) {
    * @param {'anonymous'|'required'|Function} [policy] - auth policy to declare.
    * @returns {Function} the host's dispose function.
    */
+  /**
+   * Did the host actually take the route `auth` field (3.0.3, architecture A1)?
+   *
+   * `/diag` used to derive `authGate`/`fenceDelegation` from ONE fact — "a
+   * `connection` service exists" — and therefore reported `host-gate` +
+   * `credential-gated` even on a host that rejected the `auth` declaration and
+   * fell back to bare registration, where the fence is the whole model. That is
+   * the endpoint's only job answered wrongly. Three states, each one measured:
+   *   declared    at least one registration carried `auth` and was accepted
+   *   refused     the host threw on `auth`; registrations went out bare
+   *   unsupported no registration was attempted yet (pre-0.2.3 concept absent)
+   * @type {'declared'|'refused'|'unsupported'}
+   */
+  let authPolicy = 'unsupported'
   const registerRoute = (options, policy = routeAuth) => {
     try {
-      return ctx.webServer.register({ ...options, auth: policy })
+      const dispose = ctx.webServer.register({ ...options, auth: policy })
+      authPolicy = 'declared'
+      return dispose
     } catch (error) {
+      if (authPolicy !== 'declared') authPolicy = 'refused'
       ctx.logger?.warn?.(
         '[sidecard-ask] 宿主不接受路由 auth 声明，回退为无声明注册：',
         String(error?.message ?? error),
@@ -4353,13 +4614,11 @@ export function apply(ctx, patchConfig) {
    */
   const registerRoutes = () => {
     const disposers = []
-    try {
+    const registerPrefix = () => {
       disposers.push(registerRoute({ kind: 'prefix', path: ROUTE_PREFIX, handler: guardedHandler }))
       routeShape = 'prefix'
-    } catch (error) {
-      ctx.logger?.warn?.(`[sidecard-ask] 前缀路由注册失败，改用逐方法精确路由：${String(error?.message ?? error)}`)
-      // 2.3.3: `/diag` reports what actually registered, so the fallback is
-      // visible instead of being papered over with a hardcoded 'prefix'.
+    }
+    const registerExact = () => {
       routeShape = 'per-method'
       for (const method of API_METHODS) {
         try {
@@ -4371,6 +4630,29 @@ export function apply(ctx, patchConfig) {
         } catch (inner) {
           ctx.logger?.warn?.(`[sidecard-ask] 路由 ${method} 注册失败：${String(inner?.message ?? inner)}`)
         }
+      }
+    }
+    // 3.0.3 (architecture review A3): on a 0.2.3+ host — `connection` mounted,
+    // `requestRejection` gone — the route `auth` policy is the ONLY admission
+    // check, and this plugin declares it in two shapes: a FUNCTION on the prefix
+    // route and a LITERAL on the exact ones. The literal is the shape a
+    // descriptor most plausibly documents, and a host comparing
+    // `route.auth === 'anonymous'` sees a function as "not anonymous" — which
+    // would turn the acceptance instrument (`/ping`, `/diag`) into 401 exactly
+    // when it is needed. So that generation gets exact registrations FIRST
+    // instead of only as a fallback. Old hosts keep the prefix route, which is
+    // the shape every version in the supported range has accepted.
+    const exactFirst = hostConnectionService() !== undefined && connectionService() === undefined
+    if (exactFirst) {
+      registerExact()
+    } else {
+      try {
+        registerPrefix()
+      } catch (error) {
+        ctx.logger?.warn?.(`[sidecard-ask] 前缀路由注册失败，改用逐方法精确路由：${String(error?.message ?? error)}`)
+        // 2.3.3: `/diag` reports what actually registered, so the fallback is
+        // visible instead of being papered over with a hardcoded 'prefix'.
+        registerExact()
       }
     }
     // 2.3.4 (architecture review F1): "host ready" used to print unconditionally,

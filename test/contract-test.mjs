@@ -777,6 +777,23 @@ console.log('\nquick actions')
   const badLayer = host.sanitizeLayer({ quickActions: 42 }, badLayerProblems)
   report.equal(badLayer.quickActions, undefined, 'sanitizeLayer drops a non-array quickActions value')
   report.ok(badLayerProblems.length > 0, 'sanitizeLayer reports the dropped quickActions value')
+  // 3.0.0 retired the built-in floating layer, but a 2.x file still carries
+  // those keys on disk. Dropping them in silence (the old behaviour) left the
+  // value in the file with nothing anywhere explaining it, while CHANGELOG
+  // 3.0.0 promised they are "记入 problems".
+  const retiredProblems = []
+  const retiredLayer = host.sanitizeLayer(
+    { floatMode: 'capsule', floatMaxWidth: 340, dockRail: true, autoExpandOnDone: true, maxChars: 1500 },
+    retiredProblems,
+  )
+  for (const retiredKey of ['floatMode', 'floatMaxWidth', 'dockRail', 'autoExpandOnDone']) {
+    report.equal(retiredLayer[retiredKey], undefined, `sanitizeLayer drops the retired key ${retiredKey}`)
+    report.ok(
+      retiredProblems.some(note => note.startsWith(`${retiredKey}: `)),
+      `sanitizeLayer records the retired key ${retiredKey} instead of dropping it silently`,
+    )
+  }
+  report.equal(retiredLayer.maxChars, 1500, 'a live key beside retired ones still survives')
 }
 
 // English resolution: the same built-in ids carry English labels/questions.
@@ -4877,8 +4894,8 @@ console.log('\nfeedback: a complete environment beats a half-filled settings pag
   report.equal(envOnlyDescriptor.effective?.host, 'smtp.example.test', 'the effective host is reported')
   report.equal(envOnlyDescriptor.effective?.port, 465, 'the effective port is reported')
   report.equal(envOnlyDescriptor.effective?.secure, true, 'the effective TLS mode is reported')
-  report.equal(envOnlyDescriptor.effective?.user, 'owner@example.test', 'the effective user is reported')
-  report.equal(envOnlyDescriptor.effective?.from, 'owner@example.test', 'the effective From is reported')
+  report.equal(envOnlyDescriptor.effective?.user, 'o***@example.test', 'the effective user is reported MASKED (3.0.3 / S6)')
+  report.equal(envOnlyDescriptor.effective?.from, 'o***@example.test', 'the effective From is reported MASKED (3.0.3 / S6)')
   const unresolvedDescriptor = host.describeSmtpSettings({}, {})
   report.equal(unresolvedDescriptor.effective, null, 'nothing resolves: the effective endpoint is null')
   const pageDescriptor = host.describeSmtpSettings(

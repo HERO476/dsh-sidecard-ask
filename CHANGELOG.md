@@ -1,5 +1,56 @@
 # Changelog
 
+## 3.0.3
+
+**主题：三方审查（架构 / 应用安全 / 验收边界）对 v3.0.0–v3.0.2 三版在桌面端与网页端的一次全量复查——2 条 P1 安全面、1 条 P1 自述失真、2 条 P1 门禁失效，以及 12 条 P2。**
+
+审查输入（实测，非推断）：桌面端内置 `@deepseek-ai/dsh` **0.2.2-rc.5**（`resources/app/package.json`）、网页端 stable 0.2.2-rc.5 / alpha 0.2.3-alpha.3；桌面 profile 以 `link:` 加载本仓库，`web`/`headless` profile 未安装本插件。基线自测 `verify 86 / contract 1574 / smoke 448`，全部 0 failed。
+
+### P1 · 安全
+
+- **`fence-only` 不是弱门，是没门（S1）**：`Origin` 与 `Host` 都是调用方自己写的头，本地任意进程把两者设为彼此即可穿过围栏（实测 `POST` + 伪造同源对 → `ok: true`；`GET /state` 连头都不用伪造）。现无宿主会话服务（`ctx.get('connection') === undefined`）时，**一切改状态动词一律 403 `no-host-auth`**；`/ping`、`/diag` 与脱敏后的只读 `/state` 保留（`/state` 是诊断这个组合本身的手段）。`smoke-test.mjs` 原先固化的"无门禁下 `/state` 可读"改为显式 `fenceOnly: true` 形态，并新增伪造同源写必须 403 的用例。
+- **`/diag` 的回环判定被本机反向代理绕过（S2）**：`isLoopbackRequest` 只看 `socket.remoteAddress`，而 `ngrok` / `cloudflared` / nginx `proxy_pass` / frp 都从 127.0.0.1 连入并把 `Host` 改写成源站——公网请求因此被判为"本机"。只要请求带 `forwarded` / `x-forwarded-for` / `x-forwarded-host` / `x-real-ip` / `x-client-ip` 中任意一个即拒。这条暴露面是 **3.0.1 把 `/diag` 声明为 `auth: anonymous` 时打开的**。
+
+### P1 · 自述与真实行为
+
+- **`/diag` 报"有门"而实际没门（A1）**：`authGate` / `fenceDelegation` 由"`connection` 服务存在"单一事实推导，宿主拒绝 `auth` 字段时仍会报 `host-gate` + `credential-gated`。新增三态 `authPolicy`（`declared` / `refused` / `unsupported`），`fenceDelegation` 改为同时要求 `authPolicy !== 'refused'`。回归：`refuseRouteAuth` 形态下必须 `refused` + `disabled`。
+- **0.2.3+ 的路由鉴权以函数形态声明（A3）**：prefix 路由传的是 `(request) => policy`，exact 路由传的是字面量。宿主若按 `route.auth === 'anonymous'` 字面比较，函数恒不相等，`/ping`、`/diag` 会被当作 `required`——验收仪器恰好在最需要时 401。已挂 `connection` 而无 `requestRejection` 的宿主改为**优先 exact 字面量注册**（旧宿主仍走 prefix，行为不变）。
+- **`/diag.routesRegistered` 在 prefix 形态恒为 `1`（A9）**：线上实测 `routesRegistered: 1` 旁边是九个能用的方法。新增 `endpoints`（调度器真实服务的方法数），两个数字不再可被读成"只有一个接口活着"。
+
+### P1 · 门禁
+
+- **`engines.dsh` 不覆盖 `0.2.3-alpha.*`（P1-1）**：追加 `|| >=0.2.3-0 <0.3.0-0`。宿主自己用 `includePrerelease: true` 判定所以一直能装，但 pnpm 的 engines 检查 / 市场校验这类**标准 semver 消费方**会判 0.2.3-alpha.2/3 为不兼容——恰好是 3.0.1、3.0.2 专门修过的两代宿主。
+- **兼容门禁看不见它守的那一代（A2）**：`VERSIONS` 止于 `0.2.2-rc.1`，所以"3.0.1 修的是 0.2.3 路由鉴权"这件事在矩阵里没有任何一列。已补 `0.2.2-rc.5`、`0.2.3-alpha.2`、`0.2.3-alpha.3`；新增 `routeAuth`（host-webserver 的 `authPolicy`）与 `subagentToolFilter` 两行；`toolRegistry` 与 `routeAuth` 走 **ADVISORY**（插件有降级路径，不该阻塞发布）；`npm pack` 加 120s 超时（全量矩阵实测 >300s，此前后端一挂就是无输出的死等）。
+- **"全绿"不指向任何 commit（P1-2）**：本轮审查中同一条命令先后给出 1574 / 1583 两条通过的断言数，都报 `0 failed`——结论为真但不可归属。`verify` 现在开头打印 `tree: <commit> (clean|dirty)`；CI 增加"工作树必须干净"步骤，`compat` 矩阵扩到五个宿主版本。
+
+### P2 · 数据与文案
+
+- **`/state.problems` 每条重复两遍（P2-1）**：持久层被 `normalizeConfig` 与 `userLayer` 各清洗一次，`persistedNotes` 又被共用。升级用户有 4 个退役键就会看到 8 行。修掉后退役键（`floatMode` / `floatMaxWidth` / `dockRail` / `autoExpandOnDone`）也**真正进 `problems`**——CHANGELOG 3.0.0 早就承诺"记入 problems"，此前是静默丢弃，值留在文件里、界面看不见、没有任何一句解释。
+- **只读拒绝文案指错原因（P2-2）**：0.2.3-alpha.3 的 `ToolsService` 已无 `schemas()`，而文案说的是"这台宿主不提供 agentPreset"——该宿主**提供** preset，正确的出路是配置 `sideAgentPreset`。新增 `no-tool-registry` 原因与对应文案，三因三文案。
+- **SMTP 的 env 路径整段豁免（S3）**：`DSH_SIDECARD_SMTP_URL` 此前同时跳过字面量过滤与解析复检，指向 `169.254.169.254` 也会直接连，而 `/state` 仍报 `configured: true`。现在需要显式 `DSH_SIDECARD_SMTP_ALLOW_INTERNAL=1`，且每次发信记一条 warn。
+- **数字型 IPv4 拼法只靠解析层兜底（S4）**：`2130706433`、`0x7f000001`、`0251.0376.0251.0376` 三种 inet_aton 写法在字面量层一律答 `false`。现统一归一化到点分段再判（归一化结果与输入相同则不递归）。
+- **配置备份无限累积（S5）**：每份 `.bak-*` 都含 SMTP 授权码明文，且 Windows 上 `0o600` 是空操作。现只保留最近 5 份。
+- **`/state` 泄露绝对路径与邮箱（S6）**：`persistedPath` / `persistedInheritedFrom` 改为 `<DSH_HOME>/sidecard-ask/config.json` 形式的相对标签；SMTP `user` 与 `effective.from` 走掩码。`/state` 在 `fence-only` 下可匿名读，这条是折中后的必要项。
+- **主对话兜底留下一张画不出来的卡（A7）**：`surface: null` 但 `open: true` 的卡片会进未读统计与所有 `cards` 遍历。改为 `open: false`：记录保留（历史 / 重试 / 诊断页都读它），但不再"打开"。
+- **旧标签页配新宿主静默失败（A8）**：桌面主窗口不随插件升级刷新，旧 bundle 提交已移除的键会静默丢弃。现在 `/state.version` 与 `CLIENT_VERSION` 不一致时提示"请刷新页面再保存设置"。同时修掉 `surfaceUnproven` 里"已回退到内置浮层卡片"这句 3.0.0 就不再成立的话。
+- **`cordis.patch.yml` 注释仍列 `flow`（A6）**：这是 bundle default 层，最容易被当权威照抄。改为三值并注明 3.0.0 起没有它。
+- **`AnswerCard` 的 `onFloatMode` 死参数**：浮层删掉后没有任何调用方，连同过期注释一并移除。
+- **`docs/OPERATIONS.md` 停在 2.3.4（P2-4）**：补 3.0.x 承载面变化、3.0.0/3.0.1/3.0.2 × 0.2.2-rc.5 / 0.2.3-alpha.* 的回滚矩阵、E1 改为"有右栏 / 无右栏改发主对话"双分支，新增 E5/E6 两条验收。
+
+### 测试
+
+- `verify` 86 → **89**，`contract` 1574 → **1584**，`smoke` 448 → **464**，全部 0 failed；locale zh/en 各 54 键同步。
+- 新增断言覆盖：退役键必须记入 `problems`、伪造同源写必须 403、反代头必须 403、`authPolicy` 三态、exact 注册优先、`endpoints` 与 `routesRegistered` 的区别、0.2.3 形态的无 Origin 写路径、`no-tool-registry` 文案、`<DSH_HOME>` 相对路径、env SMTP 开关。
+- `harness` 的**默认组合改为带宿主门禁**（生产形态），无门禁形态必须显式 `fenceOnly: true`。此前默认无门禁，等于大半套用例在跑一个生产里不存在的组合——这是三位审查者共同指出的盲区。`callRoute` 同时支持 exact 注册的按路径匹配（此前恒拼 `routes[0].path`，exact 形态下 `/diag` 变 404）。
+
+### 已知未修（明确记录，非遗漏）
+
+- **A5 · 模块级单例 `hostProfileName`**：同进程两次 `apply()` 会互相覆盖配置路径。单宿主进程不受影响（本机即此形态），修复需要把 profile 参数化到 `readConfigFile` / `writePersistedConfig` / `configPathFor` 的签名里，属重构级改动，另开版本。
+- **P2-5 · harness 的 React 替身无法表达状态变更**：每个 hook 调用都新建 slot、无重渲染，所以"点了之后变成什么"这类断言在替身上根本发生不了。真正的修法是换成 `react-dom/server` + `react-test-renderer`，会打破零依赖约束，需要单独决策。
+- **S7/S8/S10/S11（P3）**：`/cancel` 的归属靠 Origin 而非会话身份；`/diagnose` 单槽 merge 可被任一被准入页面污染（已确认 client 无 `innerHTML`，不会变成存储型 XSS）；限流键随真实会话数放大；卡片历史按 origin 存在 `localStorage`（已在 OPERATIONS 标注）。
+- **S9（P3）**：Origin 比较忽略 scheme（`http` vs `https` 同 authority 通过）。当前无可利用面（同 authority 即同端口），收紧需同时比 `protocol`。
+- **桌面端 `0.2.3-alpha.2` 的真机复验**：本机桌面运行时是 0.2.2-rc.5，`dsh-app://` 转发实现（`resources/app/lib/main.js`）不在仓库内。A3 的 exact 注册优先、S1 的 fail-closed 均只在新宿主的**契约形态**上验证，未在真机 0.2.3 上跑过。
+
 ## 3.0.2
 
 **主题：修复 2026-12-02 兼容性审计在 3.0.1 上确认的 4 条问题（3 条插件侧 + 1 条宿主侧兜底）。**

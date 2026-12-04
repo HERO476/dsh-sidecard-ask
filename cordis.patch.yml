@@ -16,7 +16,8 @@
         trigger: selection
         # main = 在主对话里提问；side = 在独立侧边卡片里提问
         defaultCarrier: side
-        # auto | native-rightbar | better-sidebar | flow
+        # auto | native-rightbar | better-sidebar
+        # 3.0.0 起没有 `flow`（内置浮层整体下线）；两个右栏都不可用时改发主对话
         sideSurface: auto
         # 单次追问最多带走的选中字符数，超出部分截断并标注
         maxChars: 4000

@@ -133,6 +133,16 @@ export function createReporter(name) {
  */
 export function makeHostCtx(options = {}) {
   const services = { ...(options.services ?? {}) }
+  // 3.0.3 (security review S1): every real host mounts a session gate — 0.2.2-rc.5
+  // through `connection.requestRejection`, 0.2.3 through the route `auth` policy.
+  // The harness used to default to NO gate, so most of the suite exercised a
+  // shape production never has, and a `fence-only` composition (which now
+  // refuses every state-changing verb) was reached by accident rather than on
+  // purpose. `fenceOnly: true` asks for that shape explicitly; an explicit
+  // `services.connection` — including an explicit `undefined` — still wins.
+  if (!Object.hasOwn(services, 'connection') && options.fenceOnly !== true) {
+    services.connection = { requestRejection: () => undefined }
+  }
   if (options.trustedHosts !== undefined) {
     services.webRuntime = { trustedHosts: options.trustedHosts }
   }
@@ -337,11 +347,18 @@ export function makeRes() {
  * @returns {Promise<object>} the fake `res`.
  */
 export async function callRoute(harness, path, options = {}) {
-  const route = harness.route()
+  // 3.0.3 (architecture review A3): a 0.2.3+ composition registers EXACT routes
+  // (`…/api/ping`, `…/api/diag`, …) instead of one prefix route, and the old
+  // "always prepend routes[0].path" lookup turned `/diag` into
+  // `/sidecard-ask/api/ping/diag` → 404. Prefer an exact registration whose path
+  // ends with the requested method; otherwise fall back to the prefix shape.
+  const exact = harness.routes.find(entry => entry.kind === 'exact'
+    && typeof entry.path === 'string' && entry.path.endsWith(path))
+  const route = exact ?? harness.route()
   if (route === undefined) throw new Error('no route registered')
   const req = makeReq({
     method: options.method ?? 'POST',
-    url: `${route.path}${path}`,
+    url: exact === undefined ? `${route.path}${path}` : route.path,
     // Every state-changing call must carry the plugin's CSRF marker; the real
     // client sends it, so the harness does too. A test that wants the missing
     // marker passes an explicit `headers` entry that overrides this one.

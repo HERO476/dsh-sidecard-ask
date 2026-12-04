@@ -38,10 +38,20 @@ const CONFIG_FILE = join(HOME, 'sidecard-ask', 'config.json')
 
 const report = createReporter('smoke')
 
-/** Boot one host instance over a fresh fake context. */
-async function boot({ patch = {}, engineOptions = {}, services = {}, hostOptions = {} } = {}) {
+/**
+ * Boot one host instance over a fresh fake context.
+ *
+ * 3.0.3 (security review S1): the DEFAULT composition now carries a host session
+ * gate, because that is the shape both real hosts mount (0.2.2-rc.5 exposes
+ * `connection.requestRejection`; 0.2.3 keeps `connection` and gates at the route
+ * layer). It used to default to NO gate, which meant most of this suite exercised
+ * a shape production never has — the blind spot the security review named. The
+ * gate-less shape is now requested explicitly with `fenceOnly: true`, and on
+ * that shape every state-changing verb is refused.
+ */
+async function boot({ patch = {}, engineOptions = {}, services = {}, hostOptions = {}, fenceOnly = false } = {}) {
   const host = await import(hostModuleUrl())
-  const harness = makeHostCtx({ services, ...hostOptions })
+  const harness = makeHostCtx({ services, fenceOnly, ...hostOptions })
   const engine = makeSubagentEngine({ emit: (event, ...args) => harness.emit(event, ...args), ...engineOptions })
   // An explicit service always wins (including an explicit `undefined`), so a
   // test can hand the plugin a slimmer composition on purpose.
@@ -92,7 +102,11 @@ report.equal(state.value.config.sideProvider, 'auto', '/state carries the effect
 report.equal(state.value.capabilities.sideEngine, true, '/state reports the side engine as usable')
 report.equal(state.value.capabilities.sideProviders, ['spawn'], '/state lists the subagent providers')
 report.equal(state.value.provenance.persisted, false, 'nothing persisted before the first save')
-report.ok(state.value.provenance.persistedPath.startsWith(HOME), 'the config path lives under $DSH_HOME')
+report.equal(state.value.provenance.persistedPath, '<DSH_HOME>/sidecard-ask/config.json', 'the config path is reported home-relative, not absolute')
+report.ok(
+  !state.value.provenance.persistedPath.includes(HOME) && !/[A-Za-z]:\\/.test(state.value.provenance.persistedPath),
+  'the absolute path and the OS user name never reach the page',
+)
 const postState = (await callRoute(a.harness, '/state', { body: {} })).json()
 report.equal(postState.ok, true, '/state also answers POST')
 
@@ -209,6 +223,27 @@ const noToolsLast = noToolsAsk.events().at(-1)
 report.equal(noToolsLast.event, 'error', 'no tool registry plus readonly refuses the run')
 report.equal(noToolsLast.data?.code, 'readonly-unavailable', 'the refusal names the missing carrier')
 report.equal(noTools.engine.starts.length, 0, 'no child is started behind an unenforced read-only promise')
+
+// 3.0.3 (reality-check P2-2): 0.2.3-alpha.3 KEEPS a `tools` service but its
+// `ToolsService` no longer has `schemas()`. That is a different cause from "the
+// host advertises no carrier", with a different fix (configure `sideAgentPreset`
+// — a channel that host does offer), and the old copy told the user the opposite.
+const noRegistry = await boot({ patch: { sideTools: 'readonly' }, services: { tools: {} } })
+const noRegistryAsk = await callRoute(noRegistry.harness, '/ask', {
+  body: { id: 'ask-noregistry', question: 'q', selection: 'text' },
+})
+const noRegistryLast = noRegistryAsk.events().at(-1)
+report.equal(noRegistryLast.data?.code, 'no-tool-registry', 'a registry-less host names its own cause')
+report.ok(
+  (noRegistryLast.data?.message ?? '').includes('sideAgentPreset'),
+  'the registry-less refusal points at the one channel that host DOES offer',
+)
+report.equal(
+  (noRegistryLast.data?.message ?? '').includes('不提供 agentPreset'),
+  false,
+  'the registry-less refusal never claims the host has no presets',
+)
+report.equal(noRegistry.engine.starts.length, 0, 'a registry-less readonly run starts no child either')
 
 // The real 0.2.2-alpha.3 host advertises no `toolFilter`: a readonly run on it
 // must refuse rather than silently inherit (the shape that shipped in 2.1.9).
@@ -1014,20 +1049,36 @@ report.equal(trusted.status, 403, 'an untrusted non-loopback authority is refuse
 // loosen this back to "no Origin means same origin".
 //
 // 2.3.2 scoped this to compositions WITHOUT a host session gate (`fence-only`):
-// there the fence is the whole model, so the rule must stay. `a.harness` here
-// has no `connection` service, which is exactly that shape. The gated shape —
-// where the host's own gate vouches for the request — is covered in §10.
-const noOriginWrite = await callRoute(a.harness, '/config', {
+// there the fence is the whole model, so the rule must stay. 3.0.3 made that
+// shape explicit (`fenceOnly: true`) instead of "whatever boot() defaults to",
+// and it now refuses state-changing verbs outright — see the forged same-origin
+// case below. The gated shape — where the host's own gate vouches for the
+// request — is covered in §10.
+const fenceOnlyFence = await boot({ fenceOnly: true })
+const noOriginWrite = await callRoute(fenceOnlyFence.harness, '/config', {
   body: { maxChars: 100 },
   headers: { host: '127.0.0.1:8080', origin: undefined },
 })
 report.equal(noOriginWrite.status, 403, 'a write with no Origin is refused by the fence (fence-only composition)')
 report.equal(noOriginWrite.json().error.reason, 'no-origin', 'the refusal names the missing Origin')
-const noOriginAsk = await callRoute(a.harness, '/ask', {
+const noOriginAsk = await callRoute(fenceOnlyFence.harness, '/ask', {
   body: { id: 'n', question: 'q', selection: 's' },
   headers: { host: '127.0.0.1:8080', origin: undefined },
 })
 report.equal(noOriginAsk.status, 403, 'asking (which spends a child agent) is refused too')
+// 3.0.3 (security review S1): the fence is NOT a boundary — `Origin` and `Host`
+// are both written by the caller, so a local process sets them to each other and
+// the fence answers ok (measured). On a composition with no host gate, every
+// state-changing verb is therefore refused even for a perfectly consistent,
+// perfectly forgeable same-origin pair.
+const forgedSameOrigin = await callRoute(fenceOnlyFence.harness, '/config', {
+  body: { maxChars: 100 },
+  headers: { host: '127.0.0.1:8080', origin: 'http://127.0.0.1:8080', 'x-sidecard-ask': '1' },
+})
+report.equal(forgedSameOrigin.status, 403, 'a forged same-origin write is refused when the host mounts no gate')
+report.equal(forgedSameOrigin.json().error.reason, 'fence-only', 'the refusal names the gate-less shape')
+const gateLessRead = await callRoute(fenceOnlyFence.harness, '/state', { method: 'GET' })
+report.equal(gateLessRead.status, 200, 'the (redacted) diagnostic read stays answerable on a gate-less composition')
 const noOriginRead = await callRoute(a.harness, '/state', {
   method: 'GET',
   headers: { host: '127.0.0.1:8080', origin: undefined },
@@ -1333,7 +1384,7 @@ report.equal(forgedCookieSameOrigin.status, 401, 'with a same-origin page the ga
 
 // A composition with NO gate must keep the strict rule: delegation is gated on
 // the gate existing, never on "the request is on loopback".
-const fenceOnlyShape = await boot()
+const fenceOnlyShape = await boot({ fenceOnly: true })
 const fenceOnlyWrite = await callRoute(fenceOnlyShape.harness, '/config', {
   body: { maxChars: 100 },
   headers: { host: '127.0.0.1:8080', origin: undefined },
@@ -1423,7 +1474,7 @@ for (const forbidden of ['trustedHosts', 'feedbackSmtpPass', 'feedbackAddress', 
   report.equal(diagText.includes(forbidden), false, `/diag never leaks "${forbidden}"`)
 }
 report.equal(Object.keys(diagValue).sort().join(','),
-  'at,authGate,config,fenceDelegation,readonly,route,routesRegistered,version',
+  'at,authGate,authPolicy,config,endpoints,fenceDelegation,readonly,route,routesRegistered,version',
   '/diag exposes exactly the documented fields')
 // 2.3.4 (architecture review F1): the count is the one fact the old surface could
 // not express — a composition that accepted ZERO routes reported nothing, and
@@ -1448,7 +1499,8 @@ report.equal(diagCrossSite.status, 403, '/diag is refused for a cross-site marke
 
 // The fence-only shape reports itself honestly: with no `connection` service
 // there is no gate to delegate to, and the strict rule stays.
-const diagFenceOnly = await callRoute(a.harness, '/diag', { method: 'GET' })
+const fenceOnlyDiagHost = await boot({ fenceOnly: true })
+const diagFenceOnly = await callRoute(fenceOnlyDiagHost.harness, '/diag', { method: 'GET' })
 report.equal(diagFenceOnly.status, 200, '/diag answers on a fence-only composition too')
 report.equal(diagFenceOnly.json().value.authGate, 'fence-only', 'fence-only is named as such')
 report.equal(diagFenceOnly.json().value.fenceDelegation, 'disabled', 'fence-only reports delegation disabled')
@@ -1465,6 +1517,11 @@ console.log('\nhost route auth')
 const routeAuth = a.harness.route().auth
 report.equal(typeof routeAuth, 'function', 'the prefix route declares an auth policy')
 const authFor = path => routeAuth({ url: new URL(`http://127.0.0.1:8080${path}`) })
+// 3.0.3 (architecture review A9): the prefix shape registers ONE object for nine
+// endpoints, and the live host answered `routesRegistered: 1` next to nine
+// working methods. `endpoints` names the methods so the two cannot be misread.
+const prefixDiag = (await callRoute(a.harness, '/diag', { method: 'GET' })).json().value
+report.equal(prefixDiag.endpoints > prefixDiag.routesRegistered, true, 'a prefix registration serves more methods than it registered')
 report.equal(authFor('/sidecard-ask/api/ping'), 'anonymous', 'ping is anonymous at the host layer')
 report.equal(authFor('/sidecard-ask/api/diag'), 'anonymous', 'diag is anonymous at the host layer')
 report.equal(authFor('/sidecard-ask/api/state'), 'required', 'state keeps the host credential check')
@@ -1491,12 +1548,42 @@ report.equal(
   true,
   'the delegation is logged once, as info',
 )
+// 3.0.3 (reality-check P2-6): the 0.2.3 shape had no case on the WRITE path.
+// `delegated()` must be true there — the gate exists, it simply moved into the
+// host's route admission — so a browser-shaped request with NO Origin (what the
+// desktop main process produces after stripping it) still writes. Without this
+// case, an `authOnce()` that one day swallows an error into 401 would silently
+// turn "save settings" into a 403 on the desktop, with the suite still green.
+const newGenWrite = await callRoute(newGeneration.harness, '/config', {
+  body: { maxChars: 2345 },
+  headers: { host: '127.0.0.1:8080', origin: undefined },
+})
+report.equal(newGenWrite.status, 200, 'a 0.2.3-shaped gate delegates an Origin-less write')
+report.equal(
+  (await callRoute(newGeneration.harness, '/state', { method: 'GET' })).json().value.config.maxChars,
+  2345,
+  'the delegated write actually landed',
+)
+report.equal(newGenDiag.json().value.route, 'per-method', 'a 0.2.3 gate gets exact routes first (A3)')
+report.equal(
+  newGenDiag.json().value.endpoints,
+  newGenDiag.json().value.routesRegistered,
+  'exact registrations cover every served method, one for one',
+)
+report.equal(newGenDiag.json().value.authPolicy, 'declared', 'an accepted auth declaration is named as such (A1)')
 
 // A composition whose `register` rejects the extra field must lose the policy,
 // not the API: the plugin retries without `auth` and keeps serving.
 const bareRegistration = await boot({ hostOptions: { refuseRouteAuth: true } })
 report.ok(bareRegistration.harness.route() !== undefined, 'a host that refuses auth still gets its route')
 report.equal(bareRegistration.harness.route().auth, undefined, 'the fallback registration carries no auth field')
+// 3.0.3 (architecture review A1): `/diag` used to derive `fenceDelegation` from
+// "a connection service exists", so a host that THREW on `auth` still reported a
+// credential gate while the fence was doing all the work. The self-report must
+// match the registration that actually happened.
+const bareDiag = await callRoute(bareRegistration.harness, '/diag', { method: 'GET' })
+report.equal(bareDiag.json().value.authPolicy, 'refused', 'a rejected auth declaration is named as such')
+report.equal(bareDiag.json().value.fenceDelegation, 'disabled', 'a rejected auth declaration claims no credential gate')
 
 // 2.3.4 (reality check F2): `/feedback` had NO route-level assertion in this
 // suite — the transport cases live in contract-test — which is precisely the
@@ -1612,10 +1699,14 @@ process.env.DSH_PROFILE = 'desktop'
 const inheritedHost = await boot()
 const inheritedState = (await callRoute(inheritedHost.harness, '/state', { method: 'GET' })).json()
 report.equal(inheritedState.value.config.maxChars, 4321, 'a new profile inherits the shared settings once')
-report.equal(inheritedState.value.provenance.persistedInheritedFrom, sharedFile, 'the inheritance is reported, not silent')
+report.equal(
+  inheritedState.value.provenance.persistedInheritedFrom,
+  '<DSH_HOME>/sidecard-ask/config.json',
+  'the inheritance is reported home-relative too',
+)
 report.equal(
   inheritedState.value.provenance.persistedPath,
-  join(HOME, 'sidecard-ask', 'config.desktop.json'),
+  '<DSH_HOME>/sidecard-ask/config.desktop.json',
   'the next save targets the profile file',
 )
 report.ok(
@@ -1858,7 +1949,7 @@ await withHome(async () => {
 // `sideTools: 'inherit'` hand every LAN peer an unauthenticated `/ask` whose
 // child inherits the parent's tools.
 await withHome(async () => {
-  const lan = await boot()
+  const lan = await boot({ fenceOnly: true })
   lan.harness.ctx.webServer.host = '192.168.1.5'
   lan.harness.ctx.webServer.port = 4321
   const refused = await callRoute(lan.harness, '/state', { method: 'GET', headers: { host: '192.168.1.5:4321' } })

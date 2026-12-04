@@ -8,7 +8,22 @@
 
 import { readFileSync, existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { ROOT, PACKAGE_JSON, HOST_ENTRY, CLIENT_ENTRY, createReporter, loadClientModule, hostModuleUrl } from './harness.mjs'
+
+// 3.0.3 (reality-check P1-2): a green suite has to say WHICH tree it describes.
+// During the 3.0.2 review one command reported 1574 and then 1583 passing
+// assertions against two different working trees, both "0 failed" — true and
+// unattributable at once. Printing the commit and the dirty count costs nothing
+// and makes the report answerable.
+try {
+  const git = args => execFileSync('git', args, { encoding: 'utf8', cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  const head = git(['rev-parse', '--short', 'HEAD'])
+  const dirty = git(['status', '--porcelain']).split('\n').filter(Boolean).length
+  console.log(`tree: ${head}${dirty === 0 ? ' (clean)' : ` (dirty — ${dirty} file(s) not committed)`}`)
+} catch {
+  console.log('tree: unknown (git unavailable)')
+}
 
 const report = createReporter('verify')
 const manifest = JSON.parse(readFileSync(PACKAGE_JSON, 'utf8'))
@@ -89,9 +104,16 @@ report.ok(host.Config === undefined, 'host deliberately exports no Config schema
 // semver 7.8.6 against both flags:
 //   0.2.1-rc.5 / 0.2.2-rc.3 / 0.2.2-rc.5 / 0.2.2  → true  (both flags)
 //   0.3.0-0 / 0.3.0-rc.1                          → false (both flags)
+//
+// 3.0.3 (reality-check P1-1): the range had no `0.2.3-*` alternative, so every
+// consumer that evaluates `engines` with the DEFAULT semver rules — pnpm's own
+// check, a market validator, a CI gate — read the plugin's declared support for
+// 0.2.3-alpha.2/alpha.3 as `false`, i.e. exactly the hosts 3.0.1/3.0.2 were
+// fixed FOR were declared unsupported. The host itself is fine either way (it
+// passes `includePrerelease: true`), which is precisely why nothing caught it.
 report.equal(
   manifest.engines?.dsh,
-  '>=0.2.1-rc.5 <0.3.0-0 || >=0.2.2-0 <0.3.0-0',
+  '>=0.2.1-rc.5 <0.3.0-0 || >=0.2.2-0 <0.3.0-0 || >=0.2.3-0 <0.3.0-0',
   'engines.dsh starts at the oldest generation this code speaks',
 )
 report.equal(
@@ -103,6 +125,14 @@ report.ok(
   manifest.engines?.dsh?.includes('>=0.2.2-0'),
   'engines.dsh names a prerelease lower bound so plain semver also admits 0.2.2-rc.*',
 )
+// A substring pin cannot evaluate semver, but it can stop the `0.2.3` alternative
+// from being dropped again by an edit that only looks at the older two.
+for (const floor of ['>=0.2.1-rc.5', '>=0.2.2-0', '>=0.2.3-0']) {
+  report.ok(
+    manifest.engines?.dsh?.includes(floor),
+    `engines.dsh keeps the ${floor} floor (0.2.3-alpha.* must parse under PLAIN semver too)`,
+  )
+}
 
 // 2.3.3 — a throwing route handler must never reach the wire as the host's bare
 // 400. `dsh-host-webserver` answers `400` with an EMPTY body when a handler

@@ -162,7 +162,7 @@ window.__ModuleLoader__.load({
      * the Host and the module's `api.version` both read it, so a report can
      * never claim a generation the browser is not actually running.
      */
-    const CLIENT_VERSION = '3.0.2'
+    const CLIENT_VERSION = '3.0.3'
 
     /**
      * Tab kind served by the DSH native right rail (also its implementation id).
@@ -934,7 +934,8 @@ window.__ModuleLoader__.load({
         surfaceNative: '右侧栏卡片',
         surfaceBetter: '侧边卡片插件',
         surfaceFellBack: '请求的侧边面不可用，已回退到{name}',
-        surfaceUnproven: '目标承载面未真正渲染该卡片，已回退到内置浮层卡片',
+        surfaceUnproven: '目标承载面未真正渲染该卡片，已改发主对话',
+        versionMismatch: '插件已更新到 {host}，当前页面仍是 {client}：请刷新页面再保存设置',
         settingsTitle: '划词追问',
         settingsDesc: '选中聊天或任务里的文本，就地追问。',
         setTrigger: '触发方式',
@@ -1215,7 +1216,8 @@ window.__ModuleLoader__.load({
         surfaceNative: 'Right rail',
         surfaceBetter: 'Sidebar plugin',
         surfaceFellBack: 'The requested surface is unavailable; fell back to {name}',
-        surfaceUnproven: 'The target surface never rendered the card; fell back to the built-in floating card',
+        surfaceUnproven: 'The target surface never rendered the card; sent to the main conversation instead',
+        versionMismatch: 'The plugin is now {host} but this page is still {client}: refresh before saving settings',
         settingsTitle: 'Selection Ask',
         settingsDesc: 'Select text in chat or tasks and ask about it in place.',
         setTrigger: 'Trigger',
@@ -5162,16 +5164,16 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
     /**
      * One answer card; `embedded` is true inside a host's tab.
      *
-     * `onFloatMode` / `onDelete` are passed ONLY by the floating layer. The
-     * first renders the "collapse to a capsule" control that gets the layer out
-     * of the way (the layer is the only surface that can cover the
-     * conversation); the second renders the × that DELETES this follow-up
-     * conversation — its live card *and* its durable history entry — after a
-     * confirmation. A host tab that embeds the same card passes neither and
-     * keeps its own tab close plus the footer Close button, which by design
-     * detaches the card without touching the history.
+     * `onDelete` renders the × that DELETES this follow-up conversation — its
+     * live card *and* its durable history entry — after a confirmation. A host
+     * tab that embeds the same card passes it along with its own tab close; the
+     * footer Close button by design detaches the card without touching history.
+     *
+     * 3.0.0 removed the built-in floating layer, so the `onFloatMode` prop that
+     * rendered the "collapse to a capsule" control is gone with it: nothing
+     * passes it any more, and the card is only ever rendered inside a host tab.
      */
-    function AnswerCard({ card, surfaceLabel, onCopy, onFollowUp, onRetry, onRetryEdit, onClose, onCancel, onSendToMain, onFloatMode, onDelete, onLocate, onExport, onInsert, onReplace, onViewVersion }) {
+    function AnswerCard({ card, surfaceLabel, onCopy, onFollowUp, onRetry, onRetryEdit, onClose, onCancel, onSendToMain, onDelete, onLocate, onExport, onInsert, onReplace, onViewVersion }) {
       const [followOpen, setFollowOpen] = React.useState(false)
       const [draft, setDraft] = React.useState('')
       // Edit-&-retry editor: prefilled with the card's CURRENT question and
@@ -6417,6 +6419,17 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
               provenance: value.provenance ?? null,
               hostReachable: true,
             })
+            // 3.0.3 (architecture review A8): an old tab against a new host is
+            // the DESKTOP's normal state — the main window survives a plugin
+            // upgrade, so its bundle can be several releases behind the Host it
+            // is talking to. Before this, a retired key submitted by the stale
+            // page was dropped in silence and "save" looked successful. The
+            // plugin cannot re-translate the page, but it can say so once.
+            if (typeof value.version === 'string' && value.version !== CLIENT_VERSION
+              && store.state.versionNotice !== value.version) {
+              store.set({ versionNotice: value.version })
+              toast(t('versionMismatch', { host: value.version, client: CLIENT_VERSION }))
+            }
             return value
           } catch (error) {
             store.set({ hostReachable: false })
@@ -7159,6 +7172,12 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
               const redirected = payload.carrier !== 'main'
               card.carrier = 'main'
               card.surface = null
+              // 3.0.3 (architecture review A7): `open: true` on a card with no
+              // surface left a LIVE entry that no renderer could ever paint — it
+              // still counted toward the unread badge and every `cards` traverse.
+              // The record is kept (durable history, retry, the diagnostics page
+              // all read it), but it is never "open": there is nowhere to open it.
+              card.open = false
               pushCard(card)
               if (redirected) toast(t('surfaceUnavailable'))
               try {

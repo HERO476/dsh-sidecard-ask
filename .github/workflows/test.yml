@@ -43,6 +43,15 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: node version
         run: node --version
+      # 3.0.3 (reality-check P1-2): "npm test is green" must describe a COMMIT.
+      # During the 3.0.2 review the same command reported 1574 and 1583 passing
+      # assertions against two different working trees, both "0 failed" — the
+      # result was true and unattributable at the same time. A checkout is clean
+      # by construction, so this fails only when a step before it writes files.
+      - name: working tree is clean
+        run: |
+          git diff --exit-code
+          git diff --cached --exit-code
       - name: npm test
         run: npm test
 
@@ -60,7 +69,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dsh: ['0.2.1-rc.5', '0.2.2-rc.3', '0.2.2-rc.5']
+        dsh: ['0.2.1-rc.5', '0.2.2-rc.3', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

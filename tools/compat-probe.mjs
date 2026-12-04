@@ -48,7 +48,25 @@ const VERSIONS = [
   // diff instead of an opinion.
   '0.2.1-rc.5',
   '0.2.2-rc.1',
+  // 3.0.3 (architecture review A2): the matrix stopped at 0.2.2-rc.1, so it could
+  // not see the two API changes 3.0.1 and 3.0.2 were written FOR — a gate that
+  // cannot observe the generation it was fixed for blesses the next identical
+  // regression. These three are the hosts the plugin actually runs on today.
+  '0.2.2-rc.5',
+  '0.2.3-alpha.2',
+  '0.2.3-alpha.3',
 ]
+
+/**
+ * Versions that appear in the matrix but do not gate the build (3.0.3).
+ *
+ * The plugin has no verified end-to-end run on the 0.2.3 alpha line — no real
+ * `dsh-host-webserver` 0.2.3 package exists in any checkout here, and the
+ * desktop shell on this machine bundles 0.2.2-rc.5. Reporting their capability
+ * rows is useful (it is how the `tools.schemas()` removal was found); failing a
+ * release gate on an unverified generation is not.
+ */
+const ADVISORY_VERSIONS = new Set(['0.2.3-alpha.2', '0.2.3-alpha.3'])
 
 /**
  * One probe: a package plus the markers the plugin needs from it.
@@ -208,6 +226,9 @@ function readTarGz(path) {
   return files
 }
 
+/** Per-package `npm pack` ceiling (3.0.3): a hung registry must fail loudly. */
+const PACK_TIMEOUT_MS = 120_000
+
 /**
  * Run `npm pack` for one exact version.
  *
@@ -220,13 +241,20 @@ function runNpmPack(spec) {
   const npmCli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
   const args = ['pack', spec, '--pack-destination', CACHE]
   if (existsSync(npmCli)) {
-    execFileSync(process.execPath, [npmCli, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    execFileSync(process.execPath, [npmCli, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      // 3.0.3: a full matrix run took >300 s, and `execFileSync` has no default
+      // timeout — one hung registry call froze CI with no output at all.
+      timeout: PACK_TIMEOUT_MS,
+    })
     return
   }
   execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', args, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     shell: process.platform === 'win32',
+    timeout: PACK_TIMEOUT_MS,
   })
 }
 
@@ -311,7 +339,18 @@ const CAPABILITIES = [
   ['sideEngine', '@deepseek-ai/dsh-subagent', ['subagentsService', 'startMethod', 'getProvider', 'startActivation']],
   ['liveChild', '@deepseek-ai/dsh-subagent', ['localAgent']],
   ['providerCaps', '@deepseek-ai/dsh-subagent', ['toolFilter', 'persona']],
+  // 3.0.3 (reality-check P2-3): `providerCaps` above is a STRING hit and answers
+  // ✅ on 0.2.3-alpha.3 even though `toolFilter`/`persona` survive only as cold
+  // recovery descriptor fields there — neither is in `SubagentCapabilities` nor
+  // in `SubagentStartRequest`. A marker that can only ever say "yes" is worse
+  // than no row, so the two facts that actually decide the read-only carrier are
+  // split out and named for what they are.
+  ['subagentToolFilter', '@deepseek-ai/dsh-subagent', ['SubagentCapabilities']],
   ['toolRegistry', '@deepseek-ai/dsh-tools', ['schemas', 'restrict']],
+  // 3.0.3: route-level admission. `authPolicy` is the identifier the 0.2.3 host
+  // uses to decide a route's policy (`authPolicy = auth ?? 'required'`); a host
+  // without it has no route gate at all.
+  ['routeAuth', '@deepseek-ai/dsh-host-webserver', ['authPolicy']],
   ['pluginRoutes', '@deepseek-ai/dsh-host-webserver', ['registerRoute', 'prefixKind']],
 ]
 
@@ -352,10 +391,21 @@ if (jsonPath !== undefined) {
  * both — so requiring them would fail the job on a host that works.
  */
 const REQUIRED_CAPABILITIES = ['clientBundle', 'overlaySlot', 'composerSlot', 'streamFrames', 'sideEngine', 'pluginRoutes']
+/**
+ * Capabilities whose absence does not block a host but does narrow the plugin
+ * (3.0.3). `toolRegistry` is the read-only tool allow-list: without it a
+ * `sideTools: readonly` run can only be honoured through a configured
+ * `sideAgentPreset`, so a host missing it deserves a warning, not a build stop.
+ */
+const ADVISORY_CAPABILITIES = ['toolRegistry', 'routeAuth']
 if (process.argv.includes('--require')) {
+  // Advisory versions are reported but never gate: the plugin has no verified
+  // end-to-end run on them (see ADVISORY_VERSIONS), and a gate that fails on an
+  // unverified host teaches people to ignore the gate.
+  const gated = versions.filter(version => !ADVISORY_VERSIONS.has(version))
   const missing = []
   for (const label of REQUIRED_CAPABILITIES) {
-    const bad = versions.filter(version => caps[label]?.[version] !== true)
+    const bad = gated.filter(version => caps[label]?.[version] !== true)
     if (bad.length > 0) missing.push(`${label} — missing on ${bad.join(', ')}`)
   }
   if (missing.length > 0) {
@@ -363,5 +413,15 @@ if (process.argv.includes('--require')) {
     for (const line of missing) console.error(`  ✖ ${line}`)
     process.exit(1)
   }
-  console.log(`\ncompat-probe: ${REQUIRED_CAPABILITIES.length} required capabilities present on all ${versions.length} probed version(s)`)
+  const advisory = []
+  for (const label of ADVISORY_CAPABILITIES) {
+    const bad = versions.filter(version => caps[label]?.[version] !== true)
+    if (bad.length > 0) advisory.push(`  ! ${label} — absent on ${bad.join(', ')}`)
+  }
+  if (advisory.length > 0) {
+    console.warn('\ncompat-probe: ADVISORY capability absent — the plugin degrades, it does not break:')
+    for (const line of advisory) console.warn(line)
+  }
+  console.log(`\ncompat-probe: ${REQUIRED_CAPABILITIES.length} required capabilities present on all ${gated.length} gated version(s)`
+    + (versions.length > gated.length ? ` (+${versions.length - gated.length} advisory)` : ''))
 }
