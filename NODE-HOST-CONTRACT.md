@@ -12,7 +12,7 @@
 
 1. **这个插件不是"可选 Node"**：它 import 了 `node:fs` / `node:os` / `node:path` / `node:net` / `node:tls`，用了全局 `Buffer` 与 `process.env`，并且把 Node 的 `(req, res)` 双流对象**直接当成契约**（`req.on('data'|'end'|'error')`、`res.write` 分块刷出 SSE）。**换宿主 = 换运行时语义，不是换 HTTP 框架。**
 2. **硬依赖只有两条链路**：①`webServer` 注册路由 + 这套 req/res 语义；②前端 `window.__ModuleLoader__` + React + 具名槽位。其余（`subagents` / `tools` / `connection` / `sidebarRightTabs` / `sidebarRight` / `betterSidebar`）**全是软依赖**：拿不到就降级，插件照跑。
-3. **最容易被忽略的一条**：`Buffer` 与 `Buffer.byteLength` 被用于响应体长度与请求体拼接（`index.js:2095`、`index.js:2060`）。任何宿主必须提供 UTF-8 字节语义的等价物，否则 `content-length` 一算错就会挂住连接。
+3. **最容易被忽略的一条**：`Buffer` 与 `Buffer.byteLength` 被用于响应体长度与请求体拼接（`index.js:2115`、`index.js:2080`）。任何宿主必须提供 UTF-8 字节语义的等价物，否则 `content-length` 一算错就会挂住连接。
 
 ---
 
@@ -40,7 +40,7 @@
 
 `[源码]`
 
-- 插件是 **ESM**（`package.json` `"type": "module"`），入口 `index.js` **没有 default 导出**：loader 认的是四个具名符号——`name`（`index.js:44`）、`inject`（`index.js:47`，硬依赖声明数组）、`PLUGIN_VERSION`（`index.js:50`），以及真正的入口函数 `apply(ctx, patchConfig)`（`index.js:3488`）。四者合起来就是 Cordis 的「模块对象形态」插件；照着找 `export default` 会一无所获。
+- 插件是 **ESM**（`package.json` `"type": "module"`），入口 `index.js` **没有 default 导出**：loader 认的是四个具名符号——`name`（`index.js:44`）、`inject`（`index.js:47`，硬依赖声明数组）、`PLUGIN_VERSION`（`index.js:50`），以及真正的入口函数 `apply(ctx, patchConfig)`（`index.js:3508`）。四者合起来就是 Cordis 的「模块对象形态」插件；照着找 `export default` 会一无所获。
 - 硬依赖声明：**只有** `webServer`
 
   ```js
@@ -86,7 +86,7 @@
 
 ### 4.1 注册形状
 
-`[源码]` `index.js:4382` 起（prefix/方法名解析在 `index.js:4196`）：
+`[源码]` `index.js:4443` 起（prefix/方法名解析在 `index.js:4196`）：
 
 ```js
 ctx.webServer.register({
@@ -128,7 +128,7 @@ ctx.webServer.register({ kind: 'exact', path: '/sidecard-ask/api/state', handler
 
 ### 4.3 请求体读取
 
-`[源码]` `index.js:2095` `readJsonBody`：
+`[源码]` `index.js:2115` `readJsonBody`：
 
 - 流式累积 chunk，累计超过 **`1 << 20` 字节（1 MiB）** 立即 `req.destroy()` 并抛 `{code:'too-large'}` → 客户端收 400。
 - **空体返回 `null`**（不是 `{}`，也不是错误）。
@@ -137,7 +137,7 @@ ctx.webServer.register({ kind: 'exact', path: '/sidecard-ask/api/state', handler
 
 ### 4.4 响应与错误形状
 
-`[源码]` `writeJson`（`index.js:2060`）设置的三个头是硬要求：
+`[源码]` `writeJson`（`index.js:2080`）设置的三个头是硬要求：
 
 ```
 content-type: application/json; charset=utf-8
@@ -145,7 +145,7 @@ cache-control: no-store
 content-length: Buffer.byteLength(body)     // UTF-8 字节数，不是字符串长度
 ```
 
-成功：`{"ok":true,"value":<任意>}`；失败：`{"ok":false,"error":{"code":"<token>","message":"<中文可读>"}}`（`writeError`，`index.js:2083`）。
+成功：`{"ok":true,"value":<任意>}`；失败：`{"ok":false,"error":{"code":"<token>","message":"<中文可读>"}}`（`writeError`，`index.js:2103`）。
 
 `[实测]` 线上真实响应（未登录访问）：
 
@@ -188,19 +188,19 @@ const API_METHODS = ['ping', 'diag', 'state', 'ask', 'cancel', 'config', 'reset'
 
 ### 5.2 两道闸门，顺序不可换
 
-`[源码]` `routeHandler`（`index.js:4382`）顺序是：**信任围栏 → 方法名校验 → ping/diag（免会话）→ 鉴权 → 写操作标记 → 业务**。
+`[源码]` `routeHandler`（`index.js:4443`）顺序是：**信任围栏 → 方法名校验 → ping/diag（免会话）→ 鉴权 → 写操作标记 → 业务**。
 
 > 2.3.3：`diag` 与 `ping` 在鉴权之前返回；其余一切方法都要过闸门 2。
 
 > 3.0.0（2026-11-30 适配）：为适配 0.2.3 的宿主路由鉴权，注册时显式声明 `auth` —— 仅 `ping`/`diag` 为 `anonymous`，其余为 `required`。这样"免会话"由宿主与插件**共同**保证：宿主在准入阶段跳过这两个端点的凭据检查，插件仍执行信任围栏与（`diag` 的）回环检查。旧宿主忽略该字段，行为不变。
 
-**闸门 1 · 信任围栏** `isTrustedRequest(req, trustedHosts)`（`index.js:1902`）—— 2.1.15 起真正的判定在
-`fenceVerdict(req, trustedHosts)`（`index.js:1959`），前者只是它的布尔外壳：
+**闸门 1 · 信任围栏** `isTrustedRequest(req, trustedHosts)`（`index.js:1922`）—— 2.1.15 起真正的判定在
+`fenceVerdict(req, trustedHosts)`（`index.js:1979`），前者只是它的布尔外壳：
 
 1. 必须有 `host` 头，且能构成合法 authority，否则拒（`reason: no-host` / `bad-host`）。
 2. `trustedHosts` 里带端口 → 比 `host:port` 全等；不带端口 → 只比 hostname。
 3. hostname 既非 loopback 又不在 `trustedHosts` → 拒（`untrusted-host`）。
-   - loopback 判定（`isLoopbackHostname`，`index.js:1633`）：`localhost`、`[::1]`、`127.x.y.z`（四段、每段 1–3 位数字且 ≤255）。**不含 `::ffff:127.0.0.1`、不含 `0.0.0.0`**。
+   - loopback 判定（`isLoopbackHostname`，`index.js:1653`）：`localhost`、`[::1]`、`127.x.y.z`（四段、每段 1–3 位数字且 ≤255）。**不含 `::ffff:127.0.0.1`、不含 `0.0.0.0`**。
 4. `sec-fetch-site: cross-site` → 拒（`cross-site`）。
 5. 有 `origin` → 必须与 `host` 的**完整 authority** 相同（端口不同即不同源）；无 `origin` → 放行。
    - `dsh-app://` 开头的 Origin（旧桌面外壳页自己的 origin）→ `desktop-origin`。
@@ -215,7 +215,7 @@ const API_METHODS = ['ping', 'diag', 'state', 'ask', 'cancel', 'config', 'reset'
 而 `dsh-app://app` 与 `Origin: null` **无法**用 `trustedHosts` 修好（条目会被解析成 authority，
 自定义 scheme 与不透明源都没有 host 可匹配），文案把人引向了错误的配置项。
 
-**闸门 2 · 会话认证** `authRejection(req)`（`index.js:4185`）—— 返回值语义是这份契约里最需要精确复制的一段：
+**闸门 2 · 会话认证** `authRejection(req)`（`index.js:4227`）—— 返回值语义是这份契约里最需要精确复制的一段：
 
 | `connection.requestRejection(req)` 返回 | 插件行为 |
 |---|---|
@@ -224,18 +224,20 @@ const API_METHODS = ['ping', 'diag', 'state', 'ask', 'cancel', 'config', 'reset'
 | `undefined` / `null` / `false` / `200` | **放行** |
 | 其它任意值（对象/字符串/…） | 按拒处理 → 403，并 warn |
 | 抛异常 | **fail-closed** → 401 |
-| 服务存在但**没有** `requestRejection`（0.2.3-alpha.2+） | **放行**：凭据检查已由宿主在路由准入阶段按 `auth: required` 完成；`/diag` 与 `/state` 的 `authGate` 报 `host-gate`，只记一条 info |
-| 服务不存在（`ctx.get('connection')` 为 `undefined`） | **放行**，只记一条 warn（每个进程一次） |
+| 服务存在但**没有** `requestRejection`（0.2.3-alpha.2+） | **放行**：凭据检查已由宿主在路由准入阶段按 `auth: required` 完成；`/diag` 报 `authGate: host-gate` + `fenceDelegation: route-policy`，只记一条 info |
+| 服务不存在（`ctx.get('connection')` 为 `undefined`） | **403 `no-host-auth`**（3.0.3 起）。`/ping`、`/diag` 与只读 `GET /state` 仍可用；`/config` `/ask` `/cancel` `/reset` `/diagnose` `/feedback` 一律拒绝 |
 
 `[设计]` `authGate` 的判据是**服务是否存在**，不是某个方法是否存在：0.2.3 删掉了 `requestRejection`，但宿主接管了同一职责；把"没有旧方法"当成"没有宿主认证"正是 2.3.4 在 0.2.3 上自述失真的原因。
 
-`[设计]` 最后一行是"WEB 端正常形态"：宿主没把 `connection` 暴露给插件时，loopback+Origin 围栏就是全部模型。**做 Go 宿主时若实现了会话却忘了暴露该服务，等于无认证**——这是本契约最容易踩空的一条。
+`[设计]` 3.0.4 起 `/diag` 还发布 `authField`，它是**观测量**而不是推断：`kept`（`register()` 正常返回，字段被保留或被忽略——**是否被执行无法从这里观测**）、`threw`（宿主拒绝该字段，已回退为裸注册）、`unsupported`（尚未注册）。`fenceDelegation` 因此有三态：`credential-gated`（宿主门这个插件能看见并调用）、`route-policy`（0.2.3+ 宿主，门在路由准入层，插件只能观测到自己的声明没被拒）、`disabled`（前面什么都没有）。别把 `kept` 读成"宿主会执行它"。
+
+`[设计]` 最后一行是"WEB 端正常形态"：宿主没把 `connection` 暴露给插件时，**围栏不是鉴权**——`Origin` 与 `Host` 都是调用方自己写的头，本机任意进程把两者设为彼此即可穿过。所以从 3.0.3 起这个形态下改状态的动词全部拒绝，只保留诊断读。**做 Go 宿主时若实现了会话却忘了暴露该服务，等于没有认证，而设置页会完全不可写**——这是本契约最容易踩空的一条。用户的自救出口是直接编辑配置文件（见 `docs/OPERATIONS.md` §2.3）。
 
 ---
 
 ## §6 R5 · SSE 契约
 
-`[源码]` `openSse`（`index.js:2151`）：
+`[源码]` `openSse`（`index.js:2171`）：
 
 响应头：
 
@@ -263,7 +265,7 @@ data: <JSON>\n
 
 ## §7 R6 · 子代理（两代 API 并存）
 
-`[源码]` `index.js:2313` `subagentsService()` / `usesActivationApi()` / `activationSpecShape()` / `startSubagent()`：
+`[源码]` `index.js:2333` `subagentsService()` / `usesActivationApi()` / `activationSpecShape()` / `startSubagent()`：
 
 - 服务被认为"可启动"的条件：`typeof service.start === 'function' || typeof service.startActivation === 'function'`。
 - **旧面（≤0.2.1-alpha.1）**：`service.start(provider, request)` → 返回 `{ id, localAgent?, result: Promise, dispose }`。
@@ -288,11 +290,13 @@ ctx.on('session/event', (session, event) => …)   // index.js:1710（event.type
 
 ## §8 R7 · 工具白名单
 
-`[源码]` `readOnlyToolFilter(ctx)`（`index.js:1589`）：
+`[源码]` `readOnlyToolFilter(ctx)`（`index.js:1609`）：
 
-- `ctx.get('tools')`；无服务或 `typeof tools.schemas !== 'function'` → 返回 `undefined`（= 不限制，子代理继承全量工具）。
+- `ctx.get('tools')`：
+  - 无服务（`undefined`）→ `undefined`（= 不限制，子代理继承全量工具）。
+  - 服务在但 `typeof tools.schemas !== 'function'`（0.2.3-alpha.3 移除了该方法）→ `{blocked: 'no-tool-registry'}`，`/ask` 以同名 code 拒绝并提示配置 `sideAgentPreset`。
 - `tools.schemas()` 抛错 → `undefined`。
-- 交集为空 → `undefined`（**不能**返回空数组：`tools.restrict({allow: []})` 会让宿主直接拒绝启动）。
+- 交集为空 → `{blocked: 'no-readonly-guard'}`（**不能**返回空数组：`tools.restrict({allow: []})` 会让宿主直接拒绝启动）。
 - 返回 `{allow: string[]}`，**每个名字都必须是注册表认识的名字**，否则 `restrict()` 会拒绝整次启动。
 
 ---
@@ -387,7 +391,8 @@ sidebarRight.closeIn(sessionId, tabId)
 | # | 动作 | 期望 |
 |---|---|---|
 | V1 | `curl -s $BASE/ping` | `{"ok":true,"value":{"version":"2.1.7","at":<ms>}}`，**无 Cookie 也应 200** |
-| V2 | 未登录 `curl -s -X POST $BASE/config -d '{}'` | 401 + `error.code === "unauthorized"`（若你的宿主无会话体系，此条应 200——**这一条决定你是否真的有认证**） |
+| V2a | 未登录 `curl -s -X POST $BASE/config -d '{}'`（宿主**有** `connection`） | 401 + `error.code === "unauthorized"` |
+| V2b | 同一请求，宿主**没有** `connection`（fence-only 形态） | **403 `no-host-auth`**（3.0.3 起；2.2.x–3.0.2 是 200）。这一条决定你是否真的有认证，以及设置页能不能保存 |
 | V3 | `curl -s $BASE/nope` | 404 + `error.code === "not-found"`；`POST /ping` → 405 |
 | V4 | 伪造 `Host: evil.com` 请求 | 403 `forbidden` |
 | V5 | 带 `Origin: http://127.0.0.1:<other-port>` | 403（端口不同即不同源） |
@@ -404,7 +409,7 @@ sidebarRight.closeIn(sessionId, tabId)
 1. **把 `res.write` 做成"攒着最后一起发"** → SSE 变成一次性快照，卡片空白到结束。
 2. **`register` 不支持 `prefix` 却静默成功** → 所有方法名解析不到，全 404。
 3. **`ctx.get()` 对未注册服务抛错** → 插件在探测阶段直接崩，而它预期的是 `undefined`。
-4. **暴露了会话体系却没给 `connection` 服务** → 插件按"无认证"放行，等于敞开。
+4. **暴露了会话体系却没给 `connection` 服务** → 3.0.3 起插件按"无认证"**拒绝所有写操作**（`403 no-host-auth`），设置页完全不可写；2.2.x–3.0.2 则是按无认证**放行**，等于敞开。两个方向都不对，正确做法是把服务暴露出来。
 5. **`openTab` 的 `contentId` 不按 `sidebar://<kind>`** → 插件无法判断某 tab 是否属于自己，会去关别人的 tab（2.1.6 已修过一次这类 bug）。
 6. **`tools.restrict({allow: []})` 返回成功但实际不做限制** → 只读承诺失效，用户以为安全实则全量工具。
 7. **`$DSH_HOME` 为空串时当成有效路径** → 配置写到 cwd，出现"两份配置"。

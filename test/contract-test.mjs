@@ -273,7 +273,13 @@ console.log('\nhost error localization')
     // 2.3.5: the side agent finished with no delta from ANY source (no frames, no
     // durable chunks, no result text). The Client names the cause and offers the
     // main-conversation fallback, so an English UI never shows the Host line.
-    'no-delta-source']
+    'no-delta-source',
+    // 3.0.4: 3.0.3 introduced BOTH of these on the Host side and neither reached
+    // this table, so an English UI showed the Host's Chinese line — the exact
+    // failure the table exists to prevent, introduced by the fix for something
+    // else. `no-tool-registry` is passed as a variable rather than a literal, so
+    // the `code: '…'` scan below cannot see it; it is listed here on purpose.
+    'no-host-auth', 'no-tool-registry']
   const HOST_DYNAMIC_CODES = ['blocked-step', 'engine-error', 'internal',
     // The relay's own reason only exists inside the Host message (and stays
     // there); the low-level smtp-* codes back that same message.
@@ -287,6 +293,22 @@ console.log('\nhost error localization')
   for (const code of HOST_DYNAMIC_CODES) {
     report.ok(pure.errorCodes[code] === undefined, `host code "${code}" keeps its Host message (live diagnostic)`)
   }
+  // 3.0.4: `/state.problems` had THREE writers in the client and zero readers, so
+  // a user upgrading from 2.x got `/diag.config.hasProblems: true`, saw nothing,
+  // and had the retired keys deleted by the next save without a word. The list is
+  // now rendered on the settings page; this pins the reader, not just the data.
+  report.ok(
+    /data-dsa-problems/.test(clientSource),
+    'the settings page renders the Host\'s configuration warnings',
+  )
+  for (const key of ['problemsTitle', 'cleanedKeysToast']) {
+    report.ok(pure.dict.zh[key] !== undefined, `the zh dictionary carries "${key}"`)
+    report.ok(pure.dict.en[key] !== undefined, `the en dictionary carries "${key}"`)
+  }
+  report.ok(
+    /cleanedKeys/.test(clientSource) && /cleanedKeys/.test(hostSource),
+    'a save names the keys it dropped, on both halves',
+  )
   const literalCodes = new Set([...hostSource.matchAll(/code: '([a-z-]+)'/g)].map(match => match[1]))
   for (const code of literalCodes) {
     report.ok(

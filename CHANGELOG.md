@@ -1,5 +1,45 @@
 # Changelog
 
+## 3.0.4
+
+**主题：3.0.3 自己引入的 2 条 P1 与 5 条 P2。** 3.0.3 是为了修 3.0.0–3.0.2 的问题而写的，它本身没有经过真机验证；一轮复查在它身上找到了同一类缺陷换了个方向回来。
+
+宿主事实（本次实读）：桌面端 `resources/app/package.json` 与 `resources/app/dsh/package.json` 均为 **0.2.2-rc.5**；`profiles/desktop` 以 `link:` 加载本仓库；`profiles/web` 与 `profiles/headless` **未安装**本插件。
+
+### P1 · 3.0.3 引入
+
+- **`exactFirst` 的前提被证伪，已删除（架构 F1）**。3.0.3 让 0.2.3+ 宿主优先走 exact 注册，理由是"宿主用 `route.auth === 'anonymous'` 字面比较，会把 prefix 路由的函数形态当成 required"。真包不是这样：`dsh-host-webserver@0.2.3-alpha.3` 的实现是 `authPolicy(auth, request) => typeof auth === 'function' ? auth(request) : auth ?? 'required'`，**函数是一等公民**。这条分支为一个不存在的行为付了三笔账：两条注册路径各要验一次、`endpoints`/`routesRegistered` 语义在该形态下恒等、`apply()` 时刻对 `connection` 挂载顺序有隐含依赖。已回到"prefix 优先、抛错才回退 exact"，与 3.0.2 行为一致。
+
+- **`authPolicy` 是伪测量，改名为 `authField` 并重定值（架构 F2 / 安全 F2）**。3.0.3 只有 `authPolicy: 'declared'`，文档解释为"宿主接受了声明"。可实际能观测到的只有"`register()` 没抛"——而 `dsh-host-webserver@0.2.2-rc.5` 的 `register()` **完全不读这个字段**（`auth` 在该文件出现 0 次），只是把 route 对象塞进 map。所以真机 `declared` 的含义是"宿主忽略了未知字段"。现在叫 `authField`，值是 `kept`（`register()` 正常返回，**是否被执行无法从这里观测**）、`threw`（宿主拒绝该字段，已回退裸注册）、`unsupported`。`fenceDelegation` 相应三态：`credential-gated` 只留给插件能看见并调用的宿主门（`requestRejection`），0.2.3+ 报 `route-policy`（门在路由准入层，插件只能观测自己的声明没被拒），什么都没有才是 `disabled`。`/state.provenance` 也带上同一个值——此前设置页只看得见 `authGate`。
+
+### P2
+
+- **`endpoints` 从常量改成测量（验收 P1-1 / 架构 F3）**。它原先是 `API_METHODS.length`，恒为 9。exact 形态下宿主拒掉一条 path（重名、保留路径）时，`routesRegistered: 8` 旁边仍是 `endpoints: 9`，而那条路真的 404。现在由 `registerRoutes` 记录实际成功的方法数；`harness` 新增 `refuseRegistrationPaths`，用例断言 8/8 且被拒的那条真的不可达。
+- **两个新错误码补上客户端文案（验收 P2-1）**。`no-host-auth`（3.0.3 新增）与 `no-tool-registry`（3.0.3 新增）都不在 `client.js` 的 `ERROR_CODES` 里，英文界面会直接显示宿主的中文行——正是那张表存在的原因。两条都补了 zh/en，并加进 contract 的 `HOST_STATIC_CODES` 分类门禁（`no-tool-registry` 是以变量形式传的，`code: '…'` 扫描抓不到，属于手工登记）。
+- **`persistedError` 漏了脱敏（安全 F4）**。3.0.3 把 `persistedPath` 改成 `<DSH_HOME>/…`，紧邻一行原样回吐 `String(error.message)`，而 node 的 fs 错误内嵌完整路径：`EPERM: … open 'C:\Users\<name>\…'`。新增 `redactConfigError()`，把错误消息里的引号绝对路径换成同样的相对标签，`code` 保留以便诊断。
+- **`problems` 在界面上零可见，且保存会静默删键（架构 F6 / 安全 F6）**。`/state.problems` 从 2.3.3 起就在报告"这个键被忽略/已退役/被钳制"，`client.js` 有三个写入点、**零读取点**。升级用户带着 4 个退役键，`/diag.config.hasProblems: true`，页面上一个字都没有，然后某天保存一次——文件从 sanitized 层重写，4 个键被删，全程无提示。这与 2.3.3 RB2 为 `feedbackSmtpHost` 定下的规则冲突。现在：① 设置页渲染一份「配置告警（N）」列表；② `/config` 成功响应多带 `cleanedKeys`，客户端 toast 说出具体删了哪几个键。
+- **`NODE-HOST-CONTRACT.md` 三处与行为相反（验收 P1-2）**。`:228` 写"服务不存在 → 放行"（3.0.3 起是 403）、`:293` 写 `tools.schemas` 缺失返回 `undefined`（已改 `blocked`）、`:390` V2 写"无会话体系此条应 200"。这份文档随 npm 包发出，是第三方宿主唯一的对表依据——照着它验收自建宿主会把正确行为判成失败。V2 已拆成 V2a（有门禁 → 401）与 V2b（无门禁 → 403 `no-host-auth`），反模式清单第 4 条也改成两个方向都说清楚。
+- **README 的桌面宿主版本与真机不符（验收 P1-3）**。README 写"桌面 2026-11-28 构建，内置 dsh 0.2.3-alpha.2"，本机实读是 `0.2.2-rc.5`，与 CHANGELOG 3.0.3 自述也矛盾。这条危险的后果是：它会被当成"exactFirst 已在 0.2.3 真机验证过"的依据。已按实读值更正，并写明 `0.2.3-alpha.*` 至今只有假宿主（契约形态）证据。
+
+### P3
+
+- `schemaVersion > 2` 的迁移提示原写"未知键会被保留"，实际是"保留下一次保存时被备份然后丢弃"。文案改成完整事实。
+- `index.js` 的 `unauthorized === undefined &&` 是死条件（该分支之前已 return），删掉。
+- `docs/OPERATIONS.md` 新增 §2.3：写操作全部 403 `no-host-auth` 时的诊断与两条自救出路（改配置文件 / 给宿主补 `connection`）。这个形态在 3.0.3 起从"能存"变成"存不了"，原文案给的出路（"从带 authGate 的页面对插件做设置"）并不存在。
+
+### 测试
+
+- `verify` 89 / `contract` 1600 / `smoke` 479，全部 0 failed；locale zh/en 54 键同步。
+- 新增/改写断言：`/diag` 字段集（`authPolicy`→`authField`）、0.2.3 形态回到 prefix、`endpoints` 在部分注册失败时等于 `routesRegistered`、被拒 path 真的 404、退役键 problems 恰好 4 条且不重复、保存响应带 `cleanedKeys` 且键真的从盘上消失、`data-dsa-problems` 渲染点存在、`problemsTitle`/`cleanedKeysToast` 双语存在、两个新错误码在字典里。
+- `test/harness.mjs` 新增 `refuseRegistrationPaths`（原来只能按 `kind` 整类拒绝，表达不出"只挂掉一条路径"）。
+
+### 明确未修 / 未验证
+
+- **0.2.3-alpha.2/alpha.3 仍无真机证据**。`exactFirst` 的删除依据是 `dsh-host-webserver@0.2.3-alpha.3` 的源码，不是跑出来的；`route-policy` 这个值同理。`tools/compat-probe.mjs` 里这两代仍是 ADVISORY，不 gate。
+- **网页端零载体**：`profiles/web`、`profiles/headless` 都没装本插件，所有"网页端"结论来自代码。
+- **`fence-only` 的触发面**是"挂了 webServer 但没有 `connection`"的自定义组合；`dsh-headless` 因为没有 `webserver` 行而根本不会激活本插件，不在其中。
+- 上一轮记录的 A5（模块级单例 `hostProfileName`）、P2-5（harness 的 React 替身无法表达状态变更）、S7–S11 仍然悬着，理由同 3.0.3。
+
 ## 3.0.3
 
 **主题：三方审查（架构 / 应用安全 / 验收边界）对 v3.0.0–v3.0.2 三版在桌面端与网页端的一次全量复查——2 条 P1 安全面、1 条 P1 自述失真、2 条 P1 门禁失效，以及 12 条 P2。**

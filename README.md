@@ -461,11 +461,16 @@ dsh-better-sidebar 为此专门带了一条防御（`html[data-platform] body>[d
 > 另：2.0.2 CHANGELOG 里"桌面端在本机冷启动即崩"的结论，2026-10-22 **未能复现**——本次冷启动成功、
 > 宿主在 19387 正常服务。该条已按"与安装包/启动方式相关，需按版本复验"处理，不再当作既定事实。
 >
-> **2026-11-30 复验（桌面 2026-11-28 构建，内置 dsh 0.2.3-alpha.2）**：主窗口**不再**使用 `dsh-app://app/`，
+> **2026-11-30 复验（桌面 2026-11-28 构建）**：主窗口**不再**使用 `dsh-app://app/`，
 > Electron 主进程直接 `loadURL('http://127.0.0.1:<port>/')`，与网页端**同源**；`dsh-app://` 仅剩 shell
 > 自有页面（如强制更新弹窗 `dsh-app://shell/mandatory-update.html`）与 `forwardWebRequest` 的白名单。
 > 上表「自定义 scheme」「请求转发」两行描述的是旧外壳，保留作历史——围栏仍需处理 `dsh-app://app` 与
 > `Origin: null`（内嵌/更新页仍可能以该 origin 出现），但它们已不是主对话窗口的形状。
+>
+> **2026-12-11 更正（3.0.4）**：本机 `resources/app/package.json` 与 `resources/app/dsh/package.json`
+> 实读均为 `0.2.2-rc.5`，**不是** 0.2.3-alpha.2。上一条 2026-11-30 复验当时写的宿主版本与这台机器的
+> 实际安装不符，已按实读值更正。这一点重要：`/diag` 的 `route` 与 `fenceDelegation` 在 0.2.2-rc.5 上
+> 走 prefix + `credential-gated`；**0.2.3-alpha.\* 至今只有契约形态（假宿主）证据，没有真机 `/diag` 读数**。
 
 ---
 

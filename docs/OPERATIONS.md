@@ -83,12 +83,33 @@ icacls "$env:USERPROFILE\.dsh\sidecard-ask\config.json"
 ls -l "$DSH_HOME/sidecard-ask/"            # 期望 -rw-------
 ```
 
+### 2.3 写操作全部 403 `no-host-auth` 时怎么办（3.0.3 起）
+
+`authGate: fence-only` 表示宿主**没有**暴露 `connection` 服务。这个形态下 `Origin`/`Host` 围栏
+**不是鉴权**（两个头都由调用方写），所以 3.0.3 起 `/config`、`/ask`、`/cancel`、`/reset`、
+`/diagnose`、`/feedback` 一律 403，设置页变成只读。2.2.x–3.0.2 在这种形态下是**放行**的——
+也就是说你从旧版升上来，行为会从"能存"变成"存不了"。
+
+诊断：`curl -s http://127.0.0.1:<port>/sidecard-ask/api/diag`，看 `authGate`（`fence-only`）、
+`authField`（`kept`/`threw`/`unsupported`，**观测量**，别读成"宿主会执行它"）与
+`fenceDelegation`（`credential-gated`/`route-policy`/`disabled`）。
+
+两条出路，按可行性排：
+
+1. **直接改配置文件**（本机进程内唯一的写路径）。位置是 `$DSH_HOME/sidecard-ask/config.<profile>.json`，
+   `$DSH_HOME` 缺省为 `%USERPROFILE%\.dsh`（Windows）或 `~/.dsh`（POSIX）。改完**重启宿主**，
+   插件没有文件监听。
+2. **让宿主补上 `connection` 服务**。自定义 profile 若删掉了 `dsh-client-connection` 那一行就会落到
+   这个形态；把它加回去即可恢复设置页。
+
+只读的 `GET /state`、`/ping`、`/diag` 在这个形态下仍然可用，这也是为什么诊断本身还能做。
+
 ---
 
 ## 3. `engines.dsh` 的读法
 
 ```
->=0.2.1-rc.5 <0.3.0-0 || >=0.2.2-0 <0.3.0-0
+>=0.2.1-rc.5 <0.3.0-0 || >=0.2.2-0 <0.3.0-0 || >=0.2.3-0 <0.3.0-0
 ```
 
 两个备选是因为 semver 的预发布规则：

@@ -47,7 +47,7 @@ export const name = 'dsh-sidecard-ask'
 export const inject = ['webServer']
 
 /** Version of this plugin (kept in step with package.json by test/verify.mjs). */
-export const PLUGIN_VERSION = '3.0.3'
+export const PLUGIN_VERSION = '3.0.4'
 
 /** Route prefix of the plugin's own API. */
 export const ROUTE_PREFIX = '/sidecard-ask/api'
@@ -904,6 +904,26 @@ export function redactConfigPath(fullPath) {
   const file = parts[parts.length - 1]
   const dir = parts.length >= 2 ? parts[parts.length - 2] : undefined
   return dir === undefined ? `<DSH_HOME>/${file}` : `<DSH_HOME>/${dir}/${file}`
+}
+
+/**
+ * Strip absolute paths out of a filesystem error message (3.0.4).
+ *
+ * `persistedError` is `String(error.message)`, and a node fs error embeds the
+ * full path it failed on: `EPERM: operation not permitted, open
+ * 'C:\Users\<name>\AppData\Local\Temp\...\config.json'`. Redacting only
+ * `persistedPath` left the very same string one field over. Every quoted
+ * absolute path becomes its `<DSH_HOME>`-style tail; the error CODE stays so
+ * the message remains diagnosable.
+ * @param {unknown} raw - the raw error string (or undefined).
+ * @returns {string|undefined} the redacted message, same shape as the input.
+ */
+export function redactConfigError(raw) {
+  if (typeof raw !== 'string' || raw === '') return raw
+  // Quoted absolute paths: drive letter (Windows) or leading slash (POSIX).
+  return raw.replace(/(['"])((?:[A-Za-z]:[\\/]|\/)[^'"]*)\1/g, (_match, quote, path) => {
+    return `${quote}${redactConfigPath(path)}${quote}`
+  })
 }
 
 /** Count code points: a 120-emoji title is 120 characters to the author. */
@@ -3301,7 +3321,7 @@ export const CONFIG_SCHEMA_VERSION = 2
 export function migrateConfigLayer(data, from, note) {
   if (data === null || typeof data !== 'object' || Array.isArray(data)) return {}
   if (from > CONFIG_SCHEMA_VERSION) {
-    note?.(`配置文件来自更新的版本（schemaVersion ${from} > ${CONFIG_SCHEMA_VERSION}），未知键会被保留，未识别的键值按默认处理`)
+    note?.(`配置文件来自更新的版本（schemaVersion ${from} > ${CONFIG_SCHEMA_VERSION}），未识别的键值按默认处理；未知键会保留到下一次保存，届时先备份再丢弃`)
   }
   return { ...data }
 }
@@ -3765,7 +3785,7 @@ export function apply(ctx, patchConfig) {
     }
   }
 
-  const handleState = (res) => {
+  const handleState = (res, extra = null) => {
     // Two secrets never reach the page: the recipient stays server-side (the page
     // gets `hasRecipient` and `toMasked` only), and the SMTP password is
     // write-only (the page only learns whether one is stored).
@@ -3773,6 +3793,7 @@ export function apply(ctx, patchConfig) {
     delete publicConfig.feedbackAddress
     delete publicConfig.feedbackSmtpPass
     writeOk(res, {
+      ...(extra ?? {}),
       plugin: name,
       version: PLUGIN_VERSION,
       config: publicConfig,
@@ -3782,7 +3803,11 @@ export function apply(ctx, patchConfig) {
         persisted: Object.keys(userLayer).length > 0,
         persistedAtBoot: persistedBoot.present && Object.keys(sanitizeLayer(persistedBoot.data)).length > 0,
         persistedPath: redactConfigPath(persisted.path),
-        persistedError: persisted.error,
+        // 3.0.4 (security review F4): the path was redacted while the error next
+        // to it was not — `EPERM: ... open 'C:\Users\<name>\...'` handed back the
+        // exact string the redaction exists to hide, on an endpoint an
+        // unauthenticated caller can read in a `fence-only` composition.
+        persistedError: redactConfigError(persisted.error),
         // Set only on the first boot after a profile-scoped file was
         // introduced: the settings were inherited from the old shared file and
         // will be re-saved into the scoped one on the next save.
@@ -3792,6 +3817,10 @@ export function apply(ctx, patchConfig) {
         // LAN bind address (see `trustedHostsOf`), so surfacing it is what makes
         // that decision auditable from the settings page instead of a log line.
         authGate: hostConnectionService() === undefined ? 'fence-only' : 'host-gate',
+        // 3.0.4 (security review F5): the settings page could only see `authGate`,
+        // so a host that threw on the `auth` field still looked like a healthy
+        // gate. The same value `/diag` publishes, on the endpoint the page reads.
+        authField,
         // Where the profile segment of the config path came from. `shared`
         // (no profileContext service, no DSH_PROFILE) is the web host's normal
         // state — it is exactly why per-profile files never appear there.
@@ -4103,6 +4132,19 @@ export function apply(ctx, patchConfig) {
     // left this run on a configuration the next start would not reproduce.
     const nextLayer = { ...userLayer, ...accepted }
     if (stageClearedPassword) delete nextLayer.feedbackSmtpPass
+    // 3.0.4 (security review F6 / architecture F6): the save REWRITES the file
+    // from `nextLayer`, which is the sanitised layer — so any key the sanitiser
+    // rejected (a retired 3.0.0 key, a malformed value) is deleted from disk
+    // here. That used to happen in silence: the user was told "saved", the keys
+    // were gone, and nothing said which. 2.3.3 (RB2) settled that an unrelated
+    // edit must not quietly erase a user's configuration; the same rule now
+    // applies to keys this build knows it dropped.
+    const persistedKeys = persisted.present && persisted.data !== null
+      && typeof persisted.data === 'object' && !Array.isArray(persisted.data)
+      ? Object.keys(persisted.data)
+      : []
+    const cleanedKeys = persistedKeys.filter(key => key !== 'schemaVersion'
+      && !Object.prototype.hasOwnProperty.call(nextLayer, key))
     const saved = writePersistedConfig(nextLayer, ctx.logger)
     if (!saved.ok) {
       writeError(res, 500, 'persist-failed', saved.error ?? '配置写入失败')
@@ -4112,7 +4154,7 @@ export function apply(ctx, patchConfig) {
     // A successful save makes the file's schema the current one (2.3.4/A4).
     persisted = { ...persisted, present: true, schemaVersion: CONFIG_SCHEMA_VERSION }
     recompute()
-    handleState(res)
+    handleState(res, cleanedKeys.length > 0 ? { cleanedKeys } : null)
   }
 
   /** `/reset` — drop the user layer, restoring the patch layer. */
@@ -4240,6 +4282,15 @@ export function apply(ctx, patchConfig) {
    * unconditional "host ready" line could not express.
    */
   let routesRegistered = 0
+  /**
+   * How many METHODS the dispatcher actually serves (3.0.4).
+   *
+   * `routesRegistered` counts registration CALLS: the prefix shape makes one for
+   * nine endpoints, the exact shape makes nine — or eight, if the host refused
+   * one path. `endpoints` used to be the constant `API_METHODS.length`, which
+   * described neither. This is written by `registerRoutes` from what succeeded.
+   */
+  let endpointsServed = 0
 
   /**
    * The non-sensitive half of `/state`, answerable without a session (2.3.2).
@@ -4287,17 +4338,16 @@ export function apply(ctx, patchConfig) {
       // `host-gate` = the host session gate is mounted; `fence-only` = the
       // loopback/Origin fence is the entire model.
       authGate: gate ? 'host-gate' : 'fence-only',
-      // 3.0.3 (architecture review A1): whether the host ACCEPTED the `auth`
-      // declaration this plugin sent. `authGate` above says a gate is mounted;
-      // this says the gate knows about these routes. When it is `refused`, the
-      // fence is doing all the work no matter what `authGate` reads.
-      authPolicy,
-      // 3.0.3 (architecture review A9): `routesRegistered` counts REGISTRATIONS,
-      // and the prefix shape registers one object for every endpoint — the live
-      // host answered `1` next to nine working methods. This names the methods
-      // the dispatcher actually serves, so the two numbers cannot be misread as
-      // "one endpoint is alive".
-      endpoints: API_METHODS.length,
+      // 3.0.4: `authPolicy` renamed to `authField` and re-valued. 3.0.3 answered
+      // `declared`, which the contract doc explained as "the host accepted the
+      // declaration" — but the only observable is "register() did not throw", and
+      // `dsh-host-webserver@0.2.2-rc.5` never reads the field (`auth` occurs zero
+      // times in it). `kept` says exactly that much and no more.
+      authField,
+      // 3.0.4: a MEASUREMENT, not `API_METHODS.length`. Under the exact shape a
+      // host can refuse one path; this then equals `routesRegistered` instead of
+      // claiming nine endpoints while `/ask` answers 404.
+      endpoints: endpointsServed,
       // The exact condition, not an optimistic boolean: a request that names no
       // page is delegated ONLY when the gate is mounted AND it accepts that
       // request's credential. This endpoint cannot know the credential state of
@@ -4306,7 +4356,18 @@ export function apply(ctx, patchConfig) {
       // 2.3.3 (architecture review RB3): a third field `gateMounted` repeated the
       // same boolean, giving two places to drift from the tests. `authGate`
       // already carries the existence fact.
-      fenceDelegation: gate && authPolicy !== 'refused' ? 'credential-gated' : 'disabled',
+      // 3.0.4: three states, and the difference between them is EVIDENCE, not
+      // optimism. `credential-gated` needs a host gate this plugin can see and
+      // call (`requestRejection`). `route-policy` is a 0.2.3+ host: the gate
+      // moved into route admission and the plugin can only observe that its
+      // `auth` field was not rejected — it cannot observe enforcement, so the
+      // name says which mechanism is *supposed* to be in force.
+      // `disabled` means nothing in front of the fence at all.
+      fenceDelegation: gate
+        ? (authField === 'threw'
+          ? 'disabled'
+          : (connectionService() !== undefined ? 'credential-gated' : 'route-policy'))
+        : 'disabled',
       // 2.3.3 (security review handoff): the verdict is reduced to what a
       // headless reader actually needs. `requested` restated `effective` as a
       // boolean and `carrier` named the host's provider shape — both were free
@@ -4489,7 +4550,7 @@ export function apply(ctx, patchConfig) {
     // is not a boundary — a local process sends it too. State-changing verbs are
     // refused outright there; the marker check below still runs for the shapes
     // that do have a host gate, where it keeps form/img-style CSRF out.
-    if (unauthorized === undefined && hostConnectionService() === undefined
+    if (hostConnectionService() === undefined
       && req.method === 'POST' && method !== 'state') {
       ctx.logger?.warn?.(`[sidecard-ask] fence-only 组合拒绝写操作：${method}`)
       writeError(res, 403, 'no-host-auth', NO_HOST_AUTH_MESSAGE, {}, { reason: 'fence-only' })
@@ -4576,26 +4637,32 @@ export function apply(ctx, patchConfig) {
    * @returns {Function} the host's dispose function.
    */
   /**
-   * Did the host actually take the route `auth` field (3.0.3, architecture A1)?
+   * What the host did with the `auth` field this plugin sent (3.0.4).
    *
-   * `/diag` used to derive `authGate`/`fenceDelegation` from ONE fact — "a
-   * `connection` service exists" — and therefore reported `host-gate` +
-   * `credential-gated` even on a host that rejected the `auth` declaration and
-   * fell back to bare registration, where the fence is the whole model. That is
-   * the endpoint's only job answered wrongly. Three states, each one measured:
-   *   declared    at least one registration carried `auth` and was accepted
-   *   refused     the host threw on `auth`; registrations went out bare
-   *   unsupported no registration was attempted yet (pre-0.2.3 concept absent)
-   * @type {'declared'|'refused'|'unsupported'}
+   * 3.0.3 answered this with `authPolicy: 'declared'` and the doc said it meant
+   * "the host accepted the declaration". It does not: the only observable is
+   * "`register()` did not throw", and `dsh-host-webserver@0.2.2-rc.5`'s
+   * `register()` never reads the field at all (`auth` appears zero times in that
+   * file) — it silently keeps the route object. So `declared` was reached on a
+   * host that ignores `auth` entirely, which is the same "self-report vs
+   * behaviour" defect the field was added to fix, pointing the other way.
+   *
+   * The states below name the OBSERVATION, not an inference about enforcement:
+   *   kept        register() returned normally; the field was kept or ignored —
+   *               whether the host ENFORCES it is not observable from here
+   *   threw       register() rejected the field; the retry went out bare
+   *   unsupported no registration was attempted yet
+   * `fenceDelegation` carries the enforcement question separately.
+   * @type {'kept'|'threw'|'unsupported'}
    */
-  let authPolicy = 'unsupported'
+  let authField = 'unsupported'
   const registerRoute = (options, policy = routeAuth) => {
     try {
       const dispose = ctx.webServer.register({ ...options, auth: policy })
-      authPolicy = 'declared'
+      authField = 'kept'
       return dispose
     } catch (error) {
-      if (authPolicy !== 'declared') authPolicy = 'refused'
+      if (authField !== 'kept') authField = 'threw'
       ctx.logger?.warn?.(
         '[sidecard-ask] 宿主不接受路由 auth 声明，回退为无声明注册：',
         String(error?.message ?? error),
@@ -4614,6 +4681,16 @@ export function apply(ctx, patchConfig) {
    */
   const registerRoutes = () => {
     const disposers = []
+    /**
+     * Methods an EXACT registration actually landed for (3.0.4).
+     *
+     * `endpoints` used to be `API_METHODS.length` — a constant. Under the exact
+     * shape a host can refuse ONE path and accept the other eight, and the
+     * endpoint then reported `routesRegistered: 8` next to `endpoints: 9` while
+     * `/ask` answered 404. This records what really registered so the two
+     * numbers describe the same run.
+     */
+    const exactMethods = []
     const registerPrefix = () => {
       disposers.push(registerRoute({ kind: 'prefix', path: ROUTE_PREFIX, handler: guardedHandler }))
       routeShape = 'prefix'
@@ -4627,33 +4704,29 @@ export function apply(ctx, patchConfig) {
             path: `${ROUTE_PREFIX}/${method}`,
             handler: guardedHandler,
           }, SESSION_FREE_METHODS.has(method) ? 'anonymous' : 'required'))
+          exactMethods.push(method)
         } catch (inner) {
           ctx.logger?.warn?.(`[sidecard-ask] 路由 ${method} 注册失败：${String(inner?.message ?? inner)}`)
         }
       }
     }
-    // 3.0.3 (architecture review A3): on a 0.2.3+ host — `connection` mounted,
-    // `requestRejection` gone — the route `auth` policy is the ONLY admission
-    // check, and this plugin declares it in two shapes: a FUNCTION on the prefix
-    // route and a LITERAL on the exact ones. The literal is the shape a
-    // descriptor most plausibly documents, and a host comparing
-    // `route.auth === 'anonymous'` sees a function as "not anonymous" — which
-    // would turn the acceptance instrument (`/ping`, `/diag`) into 401 exactly
-    // when it is needed. So that generation gets exact registrations FIRST
-    // instead of only as a fallback. Old hosts keep the prefix route, which is
-    // the shape every version in the supported range has accepted.
-    const exactFirst = hostConnectionService() !== undefined && connectionService() === undefined
-    if (exactFirst) {
+    // 3.0.4: `exactFirst` is gone. 3.0.3 registered exact-first on the belief
+    // that a 0.2.3 host compares `route.auth === 'anonymous'` literally and would
+    // therefore see the prefix route's FUNCTION as "not anonymous", turning
+    // `/ping` and `/diag` into 401. The shipped host says otherwise —
+    // `dsh-host-webserver@0.2.3-alpha.3` implements
+    // `authPolicy(auth, request) => typeof auth === 'function' ? auth(request) : auth ?? 'required'`,
+    // so a function is a first-class policy. The branch was paying for a
+    // behaviour that does not exist, and it cost a second registration path with
+    // an `apply()`-time dependency on service mount order. Prefix-first is the
+    // shape every version in the supported range accepts; exact stays a fallback.
+    try {
+      registerPrefix()
+    } catch (error) {
+      ctx.logger?.warn?.(`[sidecard-ask] 前缀路由注册失败，改用逐方法精确路由：${String(error?.message ?? error)}`)
+      // 2.3.3: `/diag` reports what actually registered, so the fallback is
+      // visible instead of being papered over with a hardcoded 'prefix'.
       registerExact()
-    } else {
-      try {
-        registerPrefix()
-      } catch (error) {
-        ctx.logger?.warn?.(`[sidecard-ask] 前缀路由注册失败，改用逐方法精确路由：${String(error?.message ?? error)}`)
-        // 2.3.3: `/diag` reports what actually registered, so the fallback is
-        // visible instead of being papered over with a hardcoded 'prefix'.
-        registerExact()
-      }
     }
     // 2.3.4 (architecture review F1): "host ready" used to print unconditionally,
     // so a composition that refused BOTH registration shapes logged a healthy
@@ -4663,6 +4736,11 @@ export function apply(ctx, patchConfig) {
     // of, and `/diag` publishes it so a headless run can tell "no routes" from
     // "no plugin".
     routesRegistered = disposers.length
+    // 3.0.4: the prefix shape serves every method through one registration;
+    // the exact shape serves only the ones that landed. Both are measurements.
+    endpointsServed = routesRegistered === 0
+      ? 0
+      : (routeShape === 'prefix' ? API_METHODS.length : exactMethods.length)
     if (routesRegistered === 0) {
       ctx.logger?.error?.(
         `[sidecard-ask] 一条路由都没注册成功（${ROUTE_PREFIX}）：插件已加载，但全部接口不可用`,

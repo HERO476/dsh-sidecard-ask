@@ -1474,7 +1474,7 @@ for (const forbidden of ['trustedHosts', 'feedbackSmtpPass', 'feedbackAddress', 
   report.equal(diagText.includes(forbidden), false, `/diag never leaks "${forbidden}"`)
 }
 report.equal(Object.keys(diagValue).sort().join(','),
-  'at,authGate,authPolicy,config,endpoints,fenceDelegation,readonly,route,routesRegistered,version',
+  'at,authField,authGate,config,endpoints,fenceDelegation,readonly,route,routesRegistered,version',
   '/diag exposes exactly the documented fields')
 // 2.3.4 (architecture review F1): the count is the one fact the old surface could
 // not express — a composition that accepted ZERO routes reported nothing, and
@@ -1535,7 +1535,11 @@ const newGeneration = await boot({ services: { connection: { admit: () => ({}) }
 const newGenDiag = await callRoute(newGeneration.harness, '/diag', { method: 'GET' })
 report.equal(newGenDiag.status, 200, '/diag still answers when requestRejection is gone')
 report.equal(newGenDiag.json().value.authGate, 'host-gate', 'the host gate is named even without requestRejection')
-report.equal(newGenDiag.json().value.fenceDelegation, 'credential-gated', 'delegation stays credential-gated')
+// 3.0.4: `credential-gated` is reserved for a gate this plugin can SEE and call
+// (`requestRejection`). A 0.2.3 host moved the gate into route admission, which
+// the plugin cannot invoke or observe — so the value names the mechanism that is
+// supposed to be in force instead of borrowing the stronger word.
+report.equal(newGenDiag.json().value.fenceDelegation, 'route-policy', 'a route-admission host is named for its mechanism')
 const newGenState = await callRoute(newGeneration.harness, '/state', { method: 'GET' })
 report.equal(newGenState.status, 200, 'a new-generation connection is treated as a mounted gate')
 report.equal(
@@ -1564,13 +1568,18 @@ report.equal(
   2345,
   'the delegated write actually landed',
 )
-report.equal(newGenDiag.json().value.route, 'per-method', 'a 0.2.3 gate gets exact routes first (A3)')
+// 3.0.4: `exactFirst` was removed. 3.0.3 sent a 0.2.3 host down the exact path on
+// the belief that it compares `route.auth === 'anonymous'` literally; the shipped
+// host implements `typeof auth === 'function' ? auth(request) : auth ?? 'required'`,
+// so the prefix route's function policy is a first-class declaration. This host now
+// keeps the prefix shape like every other supported version.
+report.equal(newGenDiag.json().value.route, 'prefix', 'a 0.2.3 gate keeps the prefix route (exactFirst removed)')
 report.equal(
-  newGenDiag.json().value.endpoints,
-  newGenDiag.json().value.routesRegistered,
-  'exact registrations cover every served method, one for one',
+  newGenDiag.json().value.endpoints > newGenDiag.json().value.routesRegistered,
+  true,
+  'the prefix shape reports more endpoints than registrations',
 )
-report.equal(newGenDiag.json().value.authPolicy, 'declared', 'an accepted auth declaration is named as such (A1)')
+report.equal(newGenDiag.json().value.authField, 'kept', 'the field observable is named for what it measures (A1/F2)')
 
 // A composition whose `register` rejects the extra field must lose the policy,
 // not the API: the plugin retries without `auth` and keeps serving.
@@ -1582,8 +1591,28 @@ report.equal(bareRegistration.harness.route().auth, undefined, 'the fallback reg
 // credential gate while the fence was doing all the work. The self-report must
 // match the registration that actually happened.
 const bareDiag = await callRoute(bareRegistration.harness, '/diag', { method: 'GET' })
-report.equal(bareDiag.json().value.authPolicy, 'refused', 'a rejected auth declaration is named as such')
-report.equal(bareDiag.json().value.fenceDelegation, 'disabled', 'a rejected auth declaration claims no credential gate')
+report.equal(bareDiag.json().value.authField, 'threw', 'a rejected auth field is named as such')
+report.equal(bareDiag.json().value.fenceDelegation, 'disabled', 'a rejected auth field claims no credential gate')
+// 3.0.4 (reality-check P1-1): under the exact shape a host can refuse ONE path.
+// `endpoints` used to be `API_METHODS.length`, so a run that lost `/ask` still
+// reported nine endpoints. It is now a measurement: 8 registrations, 8 endpoints.
+const partialRefusal = await boot({
+  hostOptions: {
+    refuseRegistrationKinds: ['prefix'],
+    refuseRegistrationPaths: ['/sidecard-ask/api/ask'],
+  },
+})
+const partialDiag = await callRoute(partialRefusal.harness, '/diag', { method: 'GET' })
+report.equal(partialDiag.json().value.route, 'per-method', 'a prefix refusal falls back to exact routes')
+report.equal(partialDiag.json().value.routesRegistered, 8, 'the refused path is not counted as registered')
+report.equal(partialDiag.json().value.endpoints, 8, 'endpoints counts served methods, not the constant')
+report.equal(
+  partialDiag.json().value.endpoints,
+  partialDiag.json().value.routesRegistered,
+  'the two numbers describe the same run under the exact shape',
+)
+const refusedAsk = await callRoute(partialRefusal.harness, '/ask', { body: { id: 'x', question: 'q', selection: 's' } })
+report.equal(refusedAsk.status, 404, 'the refused endpoint really is unreachable')
 
 // 2.3.4 (reality check F2): `/feedback` had NO route-level assertion in this
 // suite — the transport cases live in contract-test — which is precisely the
@@ -1918,6 +1947,41 @@ await withHome(async dir => {
   } else {
     report.ok(existsSync(join(dir, backup)), 'backup mode is a no-op on Windows (checked by existence)')
   }
+})
+
+// R-10b (3.0.4): that same rewrite used to delete dropped keys SILENTLY. The
+// response now names them, so "saved" cannot mean "and three of your settings
+// are gone without a word" (the rule 2.3.3 RB2 set for `feedbackSmtpHost`).
+await withHome(async dir => {
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, 'config.json')
+  writeFileSync(file, JSON.stringify({
+    maxChars: 3000,
+    // The four keys 3.0.0 retired when the floating layer went away.
+    floatMode: 'capsule',
+    floatMaxWidth: 340,
+    dockRail: true,
+    autoExpandOnDone: false,
+  }), 'utf8')
+  const upgrading = await boot()
+  const beforeSave = (await callRoute(upgrading.harness, '/state', { method: 'GET' })).json().value
+  report.equal(beforeSave.problems.length, 4, 'each retired key produces exactly one problem line')
+  report.equal(
+    new Set(beforeSave.problems).size,
+    4,
+    'the retired keys are not reported twice (the 3.0.3 duplication defect)',
+  )
+  const savedResponse = await callRoute(upgrading.harness, '/config', { body: { minChars: 4 } })
+  const cleaned = savedResponse.json().value.cleanedKeys
+  report.ok(Array.isArray(cleaned), 'the save response names the keys it dropped')
+  for (const key of ['floatMode', 'floatMaxWidth', 'dockRail', 'autoExpandOnDone']) {
+    report.ok(cleaned.includes(key), `the response names ${key} as cleaned`)
+  }
+  const after = JSON.parse(readFileSync(file, 'utf8'))
+  report.equal(after.minChars, 4, 'the save still applies')
+  report.equal(Object.hasOwn(after, 'floatMode'), false, 'the retired key is really gone from disk')
+  const afterState = (await callRoute(upgrading.harness, '/state', { method: 'GET' })).json().value
+  report.equal(afterState.problems.length, 0, 'the warnings clear once the keys are gone')
 })
 
 // R-11: an oversized body is a size problem (413), not a malformed one (400).

@@ -162,7 +162,7 @@ window.__ModuleLoader__.load({
      * the Host and the module's `api.version` both read it, so a report can
      * never claim a generation the browser is not actually running.
      */
-    const CLIENT_VERSION = '3.0.3'
+    const CLIENT_VERSION = '3.0.4'
 
     /**
      * Tab kind served by the DSH native right rail (also its implementation id).
@@ -906,6 +906,8 @@ window.__ModuleLoader__.load({
         errorNoParentBody: '当前没有活动的会话代理，无法发起独立作答',
         errorParentSessionUnknownBody: '请求点名的会话不在这台宿主上；侧边作答不会借用别的会话',
         errorNoReadonlyGuardBody: '这台宿主的工具注册表里认不出只读工具，为保证侧边作答不写工作区，本次已拒绝',
+        errorNoToolRegistryBody: '这台宿主没有暴露工具注册表（tools.schemas 已移除），无法构造只读白名单。请在设置里指定 sideAgentPreset，或把侧边工具改为「继承父代理」',
+        errorNoHostAuthBody: '这台宿主没有会话鉴权（authGate: fence-only），插件已拒绝所有改设置的请求。请改用编辑器修改配置文件，或让宿主加载 connection 服务',
         errorReadonlyUnavailableBody: '当前设为只读作答（sideTools: readonly），但这台宿主没有只读载体（预设或工具过滤），为保证不写工作区，本次已拒绝。可在设置页把侧边工具改为「继承父代理」',
         errorAborted: '作答被取消或超时',
         errorRateLimitedBody: '追问发起得太快，请稍等几秒再试（每个会话每分钟有固定次数上限）',
@@ -937,6 +939,8 @@ window.__ModuleLoader__.load({
         surfaceUnproven: '目标承载面未真正渲染该卡片，已改发主对话',
         versionMismatch: '插件已更新到 {host}，当前页面仍是 {client}：请刷新页面再保存设置',
         settingsTitle: '划词追问',
+        problemsTitle: '配置告警（{n}）',
+        cleanedKeysToast: '已从配置文件删除失效项：{keys}',
         settingsDesc: '选中聊天或任务里的文本，就地追问。',
         setTrigger: '触发方式',
         setTriggerSelection: '选中即出现按钮',
@@ -1193,6 +1197,8 @@ window.__ModuleLoader__.load({
         errorNoParentBody: 'No active session agent to answer independently',
         errorParentSessionUnknownBody: 'The session this request names is not on this host; the side answer will not borrow another one',
         errorNoReadonlyGuardBody: 'This host\'s tool registry has no recognisable read-only tools, so the side answer was refused to keep the workspace untouched',
+        errorNoToolRegistryBody: 'This host exposes no tool registry (tools.schemas is gone), so no read-only allow-list can be built. Set sideAgentPreset in the settings, or switch the side tools to "inherit from parent"',
+        errorNoHostAuthBody: 'This host has no session authentication (authGate: fence-only), so the plugin refuses every settings change. Edit the config file directly, or have the host load the connection service',
         errorReadonlyUnavailableBody: 'The side answer is set to read-only (sideTools: readonly), but this host exposes no read-only carrier (preset or tool filter), so the answer was refused to keep the workspace untouched. Switch the side tool policy to "inherit" in settings.',
         errorAborted: 'The answer was cancelled or timed out',
         errorRateLimitedBody: 'Asks are going out too fast — wait a few seconds (each session has a per-minute cap)',
@@ -1219,6 +1225,8 @@ window.__ModuleLoader__.load({
         surfaceUnproven: 'The target surface never rendered the card; sent to the main conversation instead',
         versionMismatch: 'The plugin is now {host} but this page is still {client}: refresh before saving settings',
         settingsTitle: 'Selection Ask',
+        problemsTitle: 'Config warnings ({n})',
+        cleanedKeysToast: 'Removed invalid keys from the config file: {keys}',
         settingsDesc: 'Select text in chat or tasks and ask about it in place.',
         setTrigger: 'Trigger',
         setTriggerSelection: 'Button on selection',
@@ -1482,6 +1490,11 @@ window.__ModuleLoader__.load({
       // 2.1.9: the read-only guard now fails closed. The code must be named
       // Client-side, or an English UI would show the Host's Chinese line.
       'no-readonly-guard': { key: 'errorNoReadonlyGuardBody' },
+      // 3.0.4: the two codes 3.0.3 introduced on the Host side had no Client
+      // entry, so an English UI showed the Host's Chinese line — the exact
+      // failure this table exists to prevent.
+      'no-tool-registry': { key: 'errorNoToolRegistryBody' },
+      'no-host-auth': { key: 'errorNoHostAuthBody' },
       // 2.1.11: `readonly-unavailable` is the failure a *default* install hits
       // when the stored layer (or a downgraded config) still says `readonly`
       // on a host with no read-only carrier — the most likely error a user
@@ -3551,6 +3564,12 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
 .dsa-family-notice{padding:8px 10px;border-radius:8px;font-size:12px;
   border:1px solid var(--dsw-alias-state-warn-primary, #b8860b);
   color:var(--dsw-alias-state-warn-primary, #b8860b)}
+.dsa-problems{padding:8px 10px;border-radius:8px;font-size:12px;line-height:1.6;
+  border:1px solid var(--dsw-alias-state-warn-primary, #b8860b);
+  color:var(--dsw-alias-state-warn-primary, #b8860b)}
+.dsa-problems-title{font-weight:600;margin-bottom:4px}
+.dsa-problems ul{margin:0;padding-left:18px}
+.dsa-problems li{margin:2px 0}
 `
 
     /** Render the stylesheet as a React element (removed with its component). */
@@ -6113,6 +6132,20 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
           ? h('div', { className: 'dsa-family-notice', role: 'status' }, t('familyLegacyToast'))
           : null)
 
+      // ── configuration warnings ─────────────────────────────────────────
+      // `/state.problems` has carried "this key was ignored / retired / clamped"
+      // since 2.3.3, and the page never rendered a single line of it: three
+      // places wrote `store.state.problems`, zero read it. A user upgrading from
+      // 2.x kept four retired keys, got `/diag.config.hasProblems: true`, saw
+      // nothing, and had them silently deleted by the next save. The list is now
+      // shown where the settings live, with the same wording the Host produced.
+      const problemList = Array.isArray(state.problems) ? state.problems : []
+      const problemsBanner = problemList.length === 0
+        ? null
+        : h('div', { className: 'dsa-problems', role: 'status', 'data-dsa-problems': '' },
+          h('div', { className: 'dsa-problems-title' }, t('problemsTitle', { n: problemList.length })),
+          h('ul', null, problemList.map((line, index) => h('li', { key: index }, String(line)))))
+
       // ── feedback entry ─────────────────────────────────────────────────
       // One compact banner at the very top of the page, and a dialog for the
       // form. Nothing else about feedback lives on this page: the transport is
@@ -6165,6 +6198,7 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
           h('div', { className: 'dsa-muted' }, t('settingsDesc'))),
         feedbackBanner,
         familyBanner,
+        problemsBanner,
         h('div', { className: 'dsa-grid' },
           field(t('setTrigger'), select('trigger', [
             ['selection', t('setTriggerSelection')],
@@ -7537,6 +7571,14 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
               problems: value.problems ?? [],
               provenance: value.provenance ?? null,
             })
+            // 3.0.4: the save rewrites the file from the sanitised layer, so any
+            // key the Host dropped (a retired 3.0.0 key, an unreadable value) is
+            // gone from disk. Saying which ones turns a silent deletion into a
+            // fact the user can act on.
+            const cleaned = Array.isArray(value.cleanedKeys) ? value.cleanedKeys : []
+            if (cleaned.length > 0) {
+              toast(t('cleanedKeysToast', { keys: cleaned.join(', ') }))
+            }
             // Readiness hints (the feedback card's "缺的只是发信凭据", the surface
             // list, → live in `capabilities`, which only `/state` reports. Without
             // this refresh the page kept telling the user the transport was

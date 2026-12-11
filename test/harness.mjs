@@ -148,6 +148,15 @@ export function makeHostCtx(options = {}) {
   }
   const refusedKinds = new Set(options.refuseRegistrationKinds ?? [])
   const refuseRouteAuth = options.refuseRouteAuth === true
+  /**
+   * Paths whose registration throws (3.0.4).
+   *
+   * `refuseRegistrationKinds` can only refuse a whole SHAPE. A host that refuses
+   * ONE path (a name collision with another plugin, a path it treats as
+   * reserved) is the case that made `endpoints` lie: eight registrations were
+   * accepted and the constant still said nine.
+   */
+  const refusedPaths = new Set(options.refuseRegistrationPaths ?? [])
   const routes = []
   const listeners = new Map()
   const log = []
@@ -161,6 +170,9 @@ export function makeHostCtx(options = {}) {
       register(route) {
         if (refusedKinds.has(route?.kind)) {
           throw new Error(`route kind "${route?.kind}" is not supported by this composition`)
+        }
+        if (refusedPaths.has(route?.path)) {
+          throw new Error(`route path "${route?.path}" is already taken by this composition`)
         }
         if (refuseRouteAuth && route?.auth !== undefined) {
           throw new Error('this composition does not accept a route auth policy')
