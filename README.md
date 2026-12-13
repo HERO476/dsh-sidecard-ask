@@ -471,6 +471,14 @@ dsh-better-sidebar 为此专门带了一条防御（`html[data-platform] body>[d
 > 实读均为 `0.2.2-rc.5`，**不是** 0.2.3-alpha.2。上一条 2026-11-30 复验当时写的宿主版本与这台机器的
 > 实际安装不符，已按实读值更正。这一点重要：`/diag` 的 `route` 与 `fenceDelegation` 在 0.2.2-rc.5 上
 > 走 prefix + `credential-gated`；**0.2.3-alpha.\* 至今只有契约形态（假宿主）证据，没有真机 `/diag` 读数**。
+>
+> **2026-12-13 更正（3.0.5）**：桌面端在本机升到了 `@deepseek-ai/dsh-desktop@0.3.0-rc.1`
+> （`resources/app.asar` 内 `package.json` 与 `dsh/package.json` 同为 0.3.0-rc.1，安装时间 2026-12-12）；
+> npm `next` 也是 0.3.0-rc.1，`latest` 仍是 0.2.2-rc.5。3.0.4 的 `engines.dsh` 停在 `<0.3.0-0`，
+> 宿主因此**整包跳过**（日志 `skipping profile bundle "dsh-sidecard-ask": … incompatible with dsh 0.3.0-rc.1`），
+> 桌面端 `/sidecard-ask/api/*` 全 404。3.0.5 加上 `>=0.3.0-0 <0.4.0-0` 后在隔离宿主上实测恢复：
+> `/diag` 读数 `route: "prefix"`、`authGate: "host-gate"`、`authField: "kept"`、`fenceDelegation: "route-policy"`，
+> 三个槽位与 `/ask` 子代理链路均正常。**设置页渲染与「划词→右栏卡片」交互在 0.3.0 上仍未实测**。
 
 ---
 
@@ -1085,4 +1093,3 @@ npm deprecate "<旧包名>@*" "Renamed to <新包名> - <原因>"       # 旧名
     只有同端多标签之间才同步。此前代码注释写成"桌面窗口 + 浏览器两个页面共享"，是错的。
     2026-11-28 起的桌面端主窗口改为加载 `http://127.0.0.1:<port>/`（与网页端同源），但两端端口不同时
     仍是不同 origin，结论不变。
-

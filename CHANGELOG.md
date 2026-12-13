@@ -1,5 +1,48 @@
 # Changelog
 
+## 3.0.5
+
+**主题：DSH 0.3.0 代际放行。** 桌面端在 2026-12-12 升到 `@deepseek-ai/dsh-desktop@0.3.0-rc.1`（内置 `dsh` 同版本），而 3.0.4 的 `engines.dsh` 三条区间全部以 `<0.3.0-0` 封顶 —— 宿主不是降级运行，是**整包跳过**。
+
+### P1 · 宿主拒载
+
+- **`engines.dsh` 加第四条代际 `>=0.3.0-0 <0.4.0-0`（P1-1）**。实测：隔离 `DSH_HOME` 上跑真实 `dsh web` 0.3.0-rc.1，加载 3.0.4 时宿主打印
+  `skipping profile bundle "dsh-sidecard-ask": … incompatible with dsh 0.3.0-rc.1 … Exact-version exemption: not active`，随后 `/sidecard-ask/api/ping`、`/diag`、`/state`、`/plugins/dsh-sidecard-ask/client.js` 全部 404；同一台机器的桌面 App（profile 以 `link:` 指向本仓库）`GET /sidecard-ask/api/ping` 也是 404 —— 界面里没有插件，不是坏了，是没挂。`dsh plugin add` 走同一道闸，同样被拦。
+  这条是 3.0.3 那条「engines 不覆盖 0.2.3-alpha.\*」的**第二次复发**：宿主每次抬高次版本线，`<0.3.0-0` 就把新代际整段切掉。
+
+### P2 · 闸门盲区
+
+- **兼容矩阵补 `0.3.0-rc.1` 且列入 gate（P2-1）**。`tools/compat-probe.mjs` 的 `VERSIONS` 原先止于 `0.2.3-alpha.3`，所以 `--require` 跑得再绿也证明不了「能在 0.3.0 上装」；`ADVISORY_VERSIONS` 又把 0.2.3 线降级成「只报不拦」，两次都恰好落在闸门看不见的那一代。
+  0.3.0-rc.1 已按真机验证过一次（见下），因此**不放 advisory**，直接 gate。
+- **`test/verify.mjs` 新增矩阵与 `engines` 的对齐断言（P2-2）**：`0.2.1-rc.5` / `0.2.2-rc.5` / `0.2.3-alpha.3` / `0.3.0-rc.1` 必须都出现在 `VERSIONS` 里，`>=0.3.0-0` 也进了 floor 白名单。以后只改 `engines` 不改矩阵，`npm test` 直接红。
+- **两条「恒 ❌」的能力行（P2-3）**：`CAPABILITIES` 里 `routeAuth` 读 `authPolicy`、`subagentToolFilter` 读 `SubagentCapabilities`，而 `PROBES` 从未声明这两个 key ⇒ 这两行在**所有宿主上永远是 ❌**。0.3.0-rc.1 上路由鉴权实测是好的（`/state` 无 cookie 401、带 cookie 200），表却报「缺能力」。一条永远红的能力行会被当成噪音，真问题反而看不见。
+  修：`PROBES` 补齐两个 marker，并在生成矩阵前自检——`CAPABILITIES` 引用了 `PROBES` 未声明的 key 直接抛错，不再打印死行。
+  修后读数：`routeAuth` → 0.3.0-rc.1 ✅ / 0.2.2-rc.5 ❌（真实缺少，插件靠 loopback+Origin 围栏兜底）；`subagentToolFilter` → 两个宿主 ✅；`toolRegistry` → 0.3.0-rc.1 ❌（`tools.schemas()` 已移除，插件走 `no-tool-registry` 兜底，属既有降级路径）。
+
+### 放行后在 0.3.0-rc.1 上的实测（隔离 `DSH_HOME` + 真机 Chromium，无豁免）
+
+| 面 | 读数 |
+|---|---|
+| 路由 | `/ping` 200、`/diag` 200（`route:"prefix"`、`authGate:"host-gate"`、`authField:"kept"`、`endpoints:9`、`fenceDelegation:"route-policy"`）、`/state` 无 cookie 401 / 带 cookie 200、未知接口 404 JSON |
+| 写入口 | `POST /ask` 无 `x-sidecard-ask: 1` → 403 `missing-request-marker`；带 marker + 活动会话 → `start`(provider=spawn, `parentSessionId` 正确) → `status(committed)` → `error(engine-error)`，消息为 `作答失败（error）：Subagent failure (code: MISSING_CREDENTIAL)`（3.0.4 的 N4 兜底仍成立） |
+| 客户端 | `/plugins/…` 组合包 200（含 `dsh-sidecard-ask/client.js`）、`[data-dsa-root]` 已挂载、无 console 错误、`POST /sidecard-ask/api/diagnose` 200 |
+| 槽位 | `/state.client.slots` = `shell.overlay` / `settings.section` / `conversation.input.right`；`native.available: true` |
+| 依赖 | `dsh-client-locale` / `-ui-renderer` / `-ui-conversation` 在 0.3.0 全在；`dsh.client.platform: "web"` 仍被 `dsh-client-modules` 认 |
+| 旧线回归 | 0.2.2-rc.5（npm `latest`）：`/ping` 200、`/state` 200，未被本次修改破坏 |
+
+### 明确未验证
+
+- **设置页「划词追问」分节的实际渲染**：隔离宿主无凭据，设置入口打不开；只证明槽位注册成功，没证到分节渲染。
+- **划词 → 弹层 → 右栏开卡**：隔离宿主页面是引导页且全局 `user-select: none`，选不到可划词文本；`Alt+Q` 在 `trigger: both` 下也没唤起（配置已确认被读取）。这一段只证到「挂载 + 槽位」。
+- **真实模型作答**：环境无凭据，`/ask` 停在 `MISSING_CREDENTIAL`。
+- **桌面 App 窗口内的最终确认**：需要重启 App 让 `link:` 的 `engines` 修复生效，重启未执行（按约定先确认）。
+
+### 测试
+
+- `npm test`：verify / contract / smoke 全绿，locale zh/en 54 键同步。
+- `node tools/compat-probe.mjs 0.3.0-rc.1 --require`：6 条 required 能力全 ✅，exit 0。
+- `node tools/compat-probe.mjs 0.3.0-rc.1 0.2.2-rc.5`：两行死 marker 修复后，`routeAuth` / `subagentToolFilter` 按宿主真实差异给出 ✅/❌。
+
 ## 3.0.4
 
 **主题：3.0.3 自己引入的 2 条 P1 与 5 条 P2。** 3.0.3 是为了修 3.0.0–3.0.2 的问题而写的，它本身没有经过真机验证；一轮复查在它身上找到了同一类缺陷换了个方向回来。

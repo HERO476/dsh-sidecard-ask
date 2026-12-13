@@ -111,15 +111,24 @@ report.ok(host.Config === undefined, 'host deliberately exports no Config schema
 // 0.2.3-alpha.2/alpha.3 as `false`, i.e. exactly the hosts 3.0.1/3.0.2 were
 // fixed FOR were declared unsupported. The host itself is fine either way (it
 // passes `includePrerelease: true`), which is precisely why nothing caught it.
+//
+// 3.0.5: a fourth alternative covers the 0.3.0 generation. DSH 0.3.0-rc.1
+// (desktop 2026-12-12) enforces the range with `{includePrerelease: true}`, so
+// the three `<0.3.0-0` bounds above dropped the whole bundle with
+// `incompatible-version` — the plugin did not mount, let alone run, on the host
+// this machine upgraded to. `>=0.3.0-0 <0.4.0-0` is the deliberate new minor
+// line; `-0` keeps the floor at the lowest possible 0.3.0 prerelease.
+//   0.2.1-rc.5 / 0.2.2 / 0.2.3-alpha.2 / 0.3.0-rc.1  → true  (both flags)
+//   0.4.0                                            → false (both flags)
 report.equal(
   manifest.engines?.dsh,
-  '>=0.2.1-rc.5 <0.3.0-0 || >=0.2.2-0 <0.3.0-0 || >=0.2.3-0 <0.3.0-0',
+  '>=0.2.1-rc.5 <0.3.0-0 || >=0.2.2-0 <0.3.0-0 || >=0.2.3-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0',
   'engines.dsh starts at the oldest generation this code speaks',
 )
 report.equal(
   manifest.engines?.dsh?.endsWith('-0'),
   true,
-  'engines.dsh excludes 0.3.0 prereleases, which includePrerelease would otherwise admit',
+  'engines.dsh ends on a `-0` bound, so no unlisted prerelease generation is admitted',
 )
 report.ok(
   manifest.engines?.dsh?.includes('>=0.2.2-0'),
@@ -127,10 +136,27 @@ report.ok(
 )
 // A substring pin cannot evaluate semver, but it can stop the `0.2.3` alternative
 // from being dropped again by an edit that only looks at the older two.
-for (const floor of ['>=0.2.1-rc.5', '>=0.2.2-0', '>=0.2.3-0']) {
+for (const floor of ['>=0.2.1-rc.5', '>=0.2.2-0', '>=0.2.3-0', '>=0.3.0-0']) {
   report.ok(
     manifest.engines?.dsh?.includes(floor),
     `engines.dsh keeps the ${floor} floor (0.2.3-alpha.* must parse under PLAIN semver too)`,
+  )
+}
+
+// 3.0.5: the range is only half the guard. `tools/compat-probe.mjs` is what turns
+// "we claim 0.3.0 support" into a measured row; while it stopped at
+// `0.2.3-alpha.3` the matrix stayed green and the bundle was still skipped by the
+// host this machine runs. Pin every generation `engines.dsh` claims into the
+// matrix here, so the two cannot drift apart silently again.
+const probeSource = readFileSync(join(ROOT, 'tools', 'compat-probe.mjs'), 'utf8')
+const probeMatrix = probeSource.slice(
+  probeSource.indexOf('const VERSIONS'),
+  probeSource.indexOf('const ADVISORY_VERSIONS'),
+)
+for (const generation of ['0.2.1-rc.5', '0.2.2-rc.5', '0.2.3-alpha.3', '0.3.0-rc.1']) {
+  report.ok(
+    probeMatrix.includes(`'${generation}'`),
+    `compat matrix probes ${generation} (engines.dsh admits that generation)`,
   )
 }
 

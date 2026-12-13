@@ -55,6 +55,13 @@ const VERSIONS = [
   '0.2.2-rc.5',
   '0.2.3-alpha.2',
   '0.2.3-alpha.3',
+  // 3.0.5: the desktop app this runs on upgraded to 0.3.0-rc.1 on 2026-12-12 and
+  // the matrix could not see it — `engines.dsh` ended at `<0.3.0-0`, the host
+  // skipped the bundle, and the probe kept printing a green table. The newest
+  // generation now has a row, and it GATES: the 3.0.5 fix was verified against a
+  // real `dsh web` 0.3.0-rc.1 (routes, slots, `/ask` subagent), so a failure here
+  // is a regression, not an unproven host.
+  '0.3.0-rc.1',
 ]
 
 /**
@@ -172,6 +179,10 @@ const PROBES = [
       toolFilter: 'toolFilter',
       persona: 'persona',
       continuable: 'startContinuable',
+      // 3.0.5: `CAPABILITIES` asked for this key but no PROBES entry ever wrote
+      // it, so `subagentToolFilter` was false on EVERY version — a row that can
+      // only say "no" is as useless as one that can only say "yes".
+      subagentCapabilities: 'SubagentCapabilities',
     },
   },
   {
@@ -181,6 +192,12 @@ const PROBES = [
       registerRoute: 'register(',
       prefixKind: 'prefix',
       routeHandler: 'handler',
+      // 3.0.5: same defect as `subagentCapabilities` above — `routeAuth` was
+      // gated on a marker that did not exist, so it reported ❌ everywhere,
+      // including on 0.3.0-rc.1 where the route gate demonstrably works
+      // (`/state` 401 without a cookie, 200 with one). `authPolicy` is the
+      // identifier the 0.2.3+ host uses; 0.2.2-rc.5 genuinely lacks it.
+      authPolicy: 'authPolicy',
     },
   },
   {
@@ -345,7 +362,7 @@ const CAPABILITIES = [
   // in `SubagentStartRequest`. A marker that can only ever say "yes" is worse
   // than no row, so the two facts that actually decide the read-only carrier are
   // split out and named for what they are.
-  ['subagentToolFilter', '@deepseek-ai/dsh-subagent', ['SubagentCapabilities']],
+  ['subagentToolFilter', '@deepseek-ai/dsh-subagent', ['subagentCapabilities']],
   ['toolRegistry', '@deepseek-ai/dsh-tools', ['schemas', 'restrict']],
   // 3.0.3: route-level admission. `authPolicy` is the identifier the 0.2.3 host
   // uses to decide a route's policy (`authPolicy = auth ?? 'required'`); a host
@@ -353,6 +370,21 @@ const CAPABILITIES = [
   ['routeAuth', '@deepseek-ai/dsh-host-webserver', ['authPolicy']],
   ['pluginRoutes', '@deepseek-ai/dsh-host-webserver', ['registerRoute', 'prefixKind']],
 ]
+
+// 3.0.5: a capability gated on a marker key that no PROBES entry ever writes can
+// only ever read ❌. Two rows did exactly that (`routeAuth` on `authPolicy`,
+// `subagentToolFilter` on `SubagentCapabilities`), so the table reported two
+// "missing capabilities" on every host, forever — and a permanently red row is
+// read as noise, which is how a real one gets ignored. Refuse to print a dead
+// row instead of trusting the next edit to keep the two lists aligned.
+const declaredMarkers = new Map(PROBES.map(probe => [probe.package, new Set(Object.keys(probe.markers))]))
+for (const [label, pkg, keys] of CAPABILITIES) {
+  for (const key of keys) {
+    if (declaredMarkers.get(pkg)?.has(key) !== true) {
+      throw new Error(`compat-probe: capability "${label}" reads marker "${key}", which ${pkg} does not declare in PROBES`)
+    }
+  }
+}
 
 console.log('\n=== capability matrix ===\n')
 const header = ['capability', ...versions]
