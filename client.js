@@ -1069,6 +1069,7 @@ const CLIENT_VERSION = '3.0.5'
         historyClearConfirm: '确定清空全部历史卡片吗？此操作不可撤销。',
         historyClearDone: '历史已清空',
         historyRestored: '已恢复到浮层',
+        historyForeignSession: '该记录属于其他会话，已保留在历史里',
         historyCount: '{n} 条',
         historyDeleted: '已删除',
         cardKeysHint: '键盘：R 重试 · C 复制 · Esc 取消聚焦',
@@ -1355,6 +1356,7 @@ const CLIENT_VERSION = '3.0.5'
         historyClearConfirm: 'Clear every history card? This cannot be undone.',
         historyClearDone: 'History cleared',
         historyRestored: 'Restored to the floating layer',
+        historyForeignSession: 'That record belongs to another conversation and stays in history',
         historyCount: '{n} cards',
         historyDeleted: 'Deleted',
         cardKeysHint: 'Keys: R retry · C copy · Esc unfocus',
@@ -2312,7 +2314,19 @@ const CLIENT_VERSION = '3.0.5'
     function matchesShortcut(event, facts) {
       if (facts === null) return false
       const key = String(event.key ?? '').toLowerCase()
-      if (key !== facts.key) return false
+      if (key !== facts.key) {
+        // 3.1.0: `event.key` is the CHARACTER the layout produces, not the key
+        // the user pressed. On a Russian/Chinese layout `Cmd+K` arrives as
+        // `key: 'л'`, and macOS turns Option+1 into `'¡'`, so every
+        // letter/digit accelerator silently stopped matching there. Fall back
+        // to the physical key (layout independent) for exactly A–Z and 0–9;
+        // punctuation keeps the `key` rule because its physical name is not
+        // the character the user typed.
+        const code = String(event.code ?? '')
+        const physical = /^Key([A-Z])$/.exec(code)?.[1]
+          ?? (/^Digit([0-9])$/.exec(code)?.[1])
+        if (physical === undefined || physical.toLowerCase() !== facts.key) return false
+      }
       return event.ctrlKey === facts.ctrl
         && event.altKey === facts.alt
         && event.shiftKey === facts.shift
@@ -6361,6 +6375,44 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
         feedbackDialog)
     }
 
+    /**
+     * Re-apply the session filter once the session is actually known.
+     *
+     * `restorePersisted()` runs before any slot renders, so
+     * `store.state.sessionId` is ALWAYS null at that moment: the "foreign
+     * session" filter in `restorePersisted` therefore never removed anything,
+     * and a reload in conversation B surfaced conversation A's restored cards
+     * (and the follow-up button published into A). The probe calls this as soon
+     * as the session id arrives; the entries themselves stay in `history`, so
+     * nothing is lost.
+     * @param {string|null|undefined} sessionId - the live session id.
+     */
+    /** The session whose ownership the surface slot currently reflects. */
+    let adoptedSession = null
+
+    function adoptSession(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return
+      if (adoptedSession === sessionId) return
+      adoptedSession = sessionId
+      const foreign = store.state.cards.filter(card => card?.restored === true
+        && card.surface === null
+        && card.open !== true
+        && typeof card.sessionId === 'string'
+        && card.sessionId !== ''
+        && card.sessionId !== sessionId)
+      if (foreign.length > 0) {
+        const drop = new Set(foreign.map(card => card.id))
+        store.set({ cards: store.state.cards.filter(card => !drop.has(card.id)) })
+      }
+      // The native rail hands the card body NO tab/session information, so its
+      // id is one process-wide slot. Leaving the previous session's id there
+      // painted that session's answer in a restored tab of the new one; point
+      // the slot at whatever THIS session opened, or nothing.
+      const key = ownerKeyOf(sessionId)
+      surfaces.native.cardId = surfaces.native.owners.get(key) ?? null
+      surfaces.better.cardId = surfaces.better.owners.get(key) ?? null
+    }
+
     /** Session probe: an invisible entry in the composer tool row. */
     function SessionProbe(props) {
       const sessionId = props?.sessionId
@@ -6372,6 +6424,7 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
         if (typeof sessionId === 'string' && sessionId !== '' && store.state.sessionId !== sessionId) {
           store.set({ sessionId })
         }
+        adoptSession(sessionId)
         if (actions !== undefined && actions !== null) capturedComposerActions = actions
       }, [sessionId, actions])
       return null
@@ -6753,6 +6806,9 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
               // opens it again (restoreHistoryCard picks a rail at that point).
               surface: null,
               open: false,
+              // Not persisted: marks a card this boot replayed from storage, so
+              // the session handshake can drop one it can prove is foreign.
+              restored: true,
               history: Array.isArray(entry.history)
                 ? entry.history
                     .filter(turn => turn !== null && typeof turn === 'object')
@@ -7016,6 +7072,20 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
           restoreHistoryCard(id) {
             const entry = store.state.history.find(item => item.id === id)
             if (entry === undefined) return false
+            // 3.1.0: the manager is per-ORIGIN, so it lists answers from every
+            // conversation. Opening one here would paint it in the CURRENT
+            // rail while its follow-up button still targets the session that
+            // asked, which is how A's question ended up in B. Keep it in the
+            // history and say why instead of opening a misattributed tab.
+            const liveSession = typeof store.state.sessionId === 'string' && store.state.sessionId !== ''
+              ? store.state.sessionId
+              : null
+            if (liveSession !== null
+              && typeof entry.sessionId === 'string' && entry.sessionId !== ''
+              && entry.sessionId !== liveSession) {
+              toast(t('historyForeignSession'))
+              return false
+            }
             const existing = store.state.cards.find(card => card.id === id)
             const card = existing ?? historyEntryToCard(entry)
             const { adapter } = pickSurface(store.state.config.sideSurface)

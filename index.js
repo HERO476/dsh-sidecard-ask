@@ -1530,7 +1530,7 @@ export function configDir() {
  * harness, bare `node` runs) keeps the historical path exactly.
  * @returns {string} absolute file path.
  */
-export function configFilePath(profileOverride = hostProfileName) {
+export function configFilePath(profileOverride = '') {
   return configPathFor(profileOverride)
 }
 
@@ -1556,8 +1556,13 @@ export function configPathFor(profile) {
  * `DSH_PROFILE` is exported for CLI children; the long-running host process
  * never sets it, so an env-only lookup made every profile share one file. The
  * host publishes the real identity as the `profileContext` service.
+ *
+ * The name is NOT stored in module scope (3.1.0, architecture review A5):
+ * module state is shared by every activation in the process, so a second
+ * `apply()` clobbered the first host's profile and both then read/wrote ONE
+ * file. It is captured in `apply()` and threaded through the config helpers
+ * explicitly; the exported defaults stay env-driven for bare `node` runs.
  */
-let hostProfileName = ''
 
 /**
  * Read the profile name out of the host's `profileContext` service.
@@ -1587,7 +1592,7 @@ export function profileNameFromContext(ctx) {
  * @param {string} [profile] - the captured profile name.
  * @returns {'profile-context'|'env'|'shared'} the source.
  */
-export function profileSource(profile = hostProfileName) {
+export function profileSource(profile = '') {
   if (typeof profile === 'string' && profile.trim() !== '') return 'profile-context'
   const fromEnv = typeof process.env.DSH_PROFILE === 'string' ? process.env.DSH_PROFILE.trim() : ''
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(fromEnv) ? 'env' : 'shared'
@@ -2392,7 +2397,11 @@ function createSideEngine(ctx, configOf) {
     // capability objects actually honour. `persona` and `toolFilter` are NOT
     // sent at all — no published `SubagentCapabilities` advertises them and
     // `SubagentStartRequest` has no such members, so they were dead weight
-    // that made the start frame claim a guard the host never applied.
+    // that made the start frame claim a guard the host never applied. The ask
+    // path therefore gates BOTH capabilities on this face being absent
+    // (`personaSupported` / `filterSupported` in `readonlyGuard`), so the
+    // persona is inlined and a requested read-only run fails closed instead of
+    // running unrestricted here.
     const startRequest = {
       prompt: fields.prompt,
       parent: fields.parent,
@@ -2665,7 +2674,15 @@ function createSideEngine(ctx, configOf) {
     const caps = providerCapabilities(name)
     const preset = typeof config.sideAgentPreset === 'string' ? config.sideAgentPreset.trim() : ''
     const presetInForce = config.sideTools === 'readonly' && preset !== '' && caps?.agentPreset === true
-    const filterSupported = caps?.toolFilter === true
+    // 3.1.0: a capability is only a carrier when the START PATH can actually
+    // carry it. `startSubagent` speaks `startActivation` whenever the service
+    // has no legacy `start`, and that request shape has no `toolFilter` member
+    // (see the note there), so a host that advertises the capability while
+    // running the activation face used to be counted as guarded: the child
+    // inherited every tool and the start frame said `toolFilter: 'applied'`.
+    // Treating it as unsupported makes the guard fail CLOSED (`/ask` refuses
+    // with `readonly-unavailable`) instead of silently running unrestricted.
+    const filterSupported = caps?.toolFilter === true && !usesActivationApi(subagentsService())
     // Asked whenever read-only is requested, even when the host advertises no
     // filter channel: `blocked` is what names the failure (`no-readonly-guard`),
     // and a host that lost the channel still needs that reason rather than the
@@ -2907,7 +2924,11 @@ function createSideEngine(ctx, configOf) {
       // `persona` and `toolFilter` are optional start fields: a provider that
       // does not advertise them must not receive them, so the persona degrades
       // into the prompt text and a missing tool filter is reported on the wire.
-      const personaSupported = caps?.persona === true
+      // The activation path drops both fields unconditionally (see
+      // `startSubagent`), so advertising them there is not a reason to keep the
+      // persona out of the prompt: doing that silently lost the answer-shape
+      // instructions on every 0.2.1-alpha.2+ host (3.1.0).
+      const personaSupported = caps?.persona === true && !usesActivationApi(subagentsService())
       const toolFilterSupported = verdict.filterSupported
       // The preset channel is the one that actually works on this host: the
       // capability object advertises `agentPreset`, and `startLocal` forwards
@@ -3364,11 +3385,12 @@ function readConfigFile(path, logger) {
  * file name becomes profile-aware. The shared file is never moved or deleted:
  * an older plugin build still reads it.
  * @param {object} [logger] - optional ctx.logger.
+ * @param {string} [profile] - this activation's profile name.
  * @returns {{data: Record<string, unknown>, path: string, present: boolean,
  *   inheritedFrom?: string, error?: string}}
  */
-function readPersistedConfig(logger) {
-  const path = configFilePath()
+function readPersistedConfig(logger, profile = '') {
+  const path = configFilePath(profile)
   const own = readConfigFile(path, logger)
   if (own.present === true) return own
   const legacy = join(configDir(), 'config.json')
@@ -3462,11 +3484,12 @@ function pruneBackups(path, logger) {
  * Always writes THIS profile's file, never the shared one.
  * @param {Record<string, unknown>} data - the user layer.
  * @param {object} [logger] - optional ctx.logger.
+ * @param {string} [profile] - this activation's profile name.
  * @returns {{ok: boolean, path: string, error?: string}} the outcome.
  */
-function writePersistedConfig(data, logger) {
+function writePersistedConfig(data, logger, profile = '') {
   const dir = configDir()
-  const path = configFilePath()
+  const path = configFilePath(profile)
   const temp = `${path}.tmp`
   try {
     // POSIX hardening: the file holds the SMTP password, so it must not be
@@ -3506,10 +3529,10 @@ function writePersistedConfig(data, logger) {
  * @param {Record<string, unknown>|undefined} patchConfig - the bundle row config.
  */
 export function apply(ctx, patchConfig) {
-  // Re-scope the module's default config path to THIS host. A boot without a
-  // profile service therefore falls back to the shared file instead of keeping
-  // a previous host's name (two hosts in one process must not share a path).
-  hostProfileName = profileNameFromContext(ctx)
+  // Capture THIS host's profile identity in the activation closure. A module
+  // variable was shared by every activation in the process, so booting a second
+  // host made the first one read and write the second one's file (A5).
+  const hostProfile = profileNameFromContext(ctx)
   /**
    * What the file ON DISK says right now (2.3.4, architecture review A4).
    *
@@ -3519,7 +3542,7 @@ export function apply(ctx, patchConfig) {
    * for ("has this file been migrated?") with a stale value. It is re-bound by
    * every write below.
    */
-  let persisted = readPersistedConfig(ctx.logger)
+  let persisted = readPersistedConfig(ctx.logger, hostProfile)
   /**
    * What the file said WHEN THIS PLUGIN LOADED (2.3.5, architecture review).
    *
@@ -3824,7 +3847,7 @@ export function apply(ctx, patchConfig) {
         // Where the profile segment of the config path came from. `shared`
         // (no profileContext service, no DSH_PROFILE) is the web host's normal
         // state — it is exactly why per-profile files never appear there.
-        profileSource: profileSource(),
+        profileSource: profileSource(hostProfile),
         patchKeys: Object.keys(sanitizeLayer(patchConfig)),
       },
       capabilities: {
@@ -4145,7 +4168,7 @@ export function apply(ctx, patchConfig) {
       : []
     const cleanedKeys = persistedKeys.filter(key => key !== 'schemaVersion'
       && !Object.prototype.hasOwnProperty.call(nextLayer, key))
-    const saved = writePersistedConfig(nextLayer, ctx.logger)
+    const saved = writePersistedConfig(nextLayer, ctx.logger, hostProfile)
     if (!saved.ok) {
       writeError(res, 500, 'persist-failed', saved.error ?? '配置写入失败')
       return
@@ -4160,7 +4183,7 @@ export function apply(ctx, patchConfig) {
   /** `/reset` — drop the user layer, restoring the patch layer. */
   const handleReset = (_req, res) => {
     userLayer = {}
-    const saved = writePersistedConfig(userLayer, ctx.logger)
+    const saved = writePersistedConfig(userLayer, ctx.logger, hostProfile)
     if (saved.ok) persisted = { ...persisted, present: true, schemaVersion: CONFIG_SCHEMA_VERSION }
     recompute(saved.ok ? [] : ['重置时写入失败，本次运行按 patch 配置生效'])
     handleState(res)

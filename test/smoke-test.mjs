@@ -299,10 +299,13 @@ report.equal(
 // streaming via session-id attribution (no live Agent handle exists).
 console.log('\nmanaged-activations API (0.2.1-alpha.2+)')
 const act = await boot({
-  patch: { sideTools: 'readonly' },
+  // 3.1.0: the activation request shape cannot carry `toolFilter`, so a
+  // read-only run there needs the preset carrier (a toolFilter capability on
+  // this face is not a guard any more — see the refusal case below).
+  patch: { sideTools: 'readonly', sideAgentPreset: 'ro-preset' },
   engineOptions: {
     activationApi: true,
-    capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: true },
+    capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: true, agentPreset: true },
   },
 })
 const actState = (await callRoute(act.harness, '/state', { method: 'GET' })).json()
@@ -323,6 +326,10 @@ report.equal(spec0.request.parent.id, 'session-alpha', 'the parent agent rides i
 report.equal(spec0.request.prompt[0].type, 'text', 'the prompt rides inside the legacy nested request')
 report.equal(spec0.request.persona, undefined, 'no persona field is sent: no published capability advertises one')
 report.equal(spec0.request.toolFilter, undefined, 'no tool filter is sent: SubagentStartRequest has no such member')
+// 3.1.0: because neither field can travel on this face, the persona is INLINED
+// into the prompt instead of being dropped, and the wire says so.
+report.equal(actEvents[0].data.persona, 'prompt', 'the start frame names the prompt as the persona carrier')
+report.ok(act.engine.promptOf(0).includes('selection-answer'), 'the persona instructions reach the prompt on the activation face')
 report.equal(typeof spec0.signal?.aborted, 'boolean', 'the activation receives the abort signal')
 report.equal(spec0.delivery, 'caller', 'caller delivery keeps the answer out of the parent conversation')
 report.ok(/^划词追问：/.test(spec0.label), 'the activation carries the side-answer label')
@@ -368,16 +375,16 @@ const noPresetCap = await boot({
 const noPresetAsk = await callRoute(noPresetCap.harness, '/ask', {
   body: { id: 'ask-nopreset', question: 'q', selection: 'text' },
 })
+// 3.1.0: `toolFilter` on the activation face is a capability the start path
+// cannot honour. It used to be reported as `applied` while no filter travelled,
+// so a read-only request ran with the parent's whole tool set. The honest
+// answer is a refusal (fail closed), not a silently unrestricted child.
 report.equal(
-  Object.hasOwn(noPresetCap.engine.starts[0].request, 'agentPreset'),
-  false,
-  'a provider without the agentPreset capability gets no preset field',
+  noPresetAsk.events().at(-1).data.code,
+  'readonly-unavailable',
+  'a toolFilter the activation face cannot carry is not counted as a guard',
 )
-report.equal(
-  noPresetAsk.events()[0].data.toolFilter,
-  'applied',
-  'without a preset the read-only filter is reported as applied',
-)
+report.equal(noPresetCap.engine.starts.length, 0, 'the uncarriable filter starts no child')
 
 // ────────────────────────────────────────────────────────────────────────────
 // 3. truncation of an over-long selection
@@ -1746,6 +1753,37 @@ report.ok(
 process.env.DSH_PROFILE = '../../etc'
 report.equal(configFilePath(), join(HOME, 'sidecard-ask', 'config.json'), 'an unsafe profile name is not a path')
 delete process.env.DSH_PROFILE
+// 3.1.0 (architecture review A5): the profile used to live in MODULE scope, so
+// the second activation overwrote the first one's name and both hosts then
+// read/wrote the same file. Boot two hosts, save through the FIRST, and prove
+// the write landed in the first host's file.
+{
+  const desktopHost = await boot({ services: { profileContext: { name: 'desktop' } } })
+  const webHost = await boot({ services: { profileContext: { name: 'web' } } })
+  const webFile = join(HOME, 'sidecard-ask', 'config.web.json')
+  const desktopFile = join(HOME, 'sidecard-ask', 'config.desktop.json')
+  const webBefore = readFileSync(webFile, 'utf8')
+  const save = await callRoute(desktopHost.harness, '/config', { body: { maxChars: 1357 } })
+  report.equal(save.status, 200, 'the first host saves after a second activation booted')
+  report.equal(
+    JSON.parse(readFileSync(desktopFile, 'utf8')).maxChars,
+    1357,
+    'the save lands in the FIRST host\'s profile file, not the later activation\'s',
+  )
+  report.equal(readFileSync(webFile, 'utf8'), webBefore, 'the later activation\'s file is untouched')
+  const desktopState = (await callRoute(desktopHost.harness, '/state', { method: 'GET' })).json()
+  report.equal(
+    desktopState.value.provenance.persistedPath,
+    '<DSH_HOME>/sidecard-ask/config.desktop.json',
+    'the first host keeps reporting its own profile path',
+  )
+  const webState = (await callRoute(webHost.harness, '/state', { method: 'GET' })).json()
+  report.equal(
+    webState.value.provenance.persistedPath,
+    '<DSH_HOME>/sidecard-ask/config.web.json',
+    'the second host reports its own profile path',
+  )
+}
 if (INHERITED_PROFILE !== undefined) process.env.DSH_PROFILE = INHERITED_PROFILE
 
 console.log('\n2.1.9 hardening')

@@ -660,6 +660,20 @@ report.ok(
   !pure.matchesShortcut({ key: 'q', altKey: false, ctrlKey: false, shiftKey: false, metaKey: false }, shortcut),
   'a bare Q does not match',
 )
+// 3.1.0: the character a layout produces is not the key the user pressed.
+report.ok(
+  pure.matchesShortcut({ key: 'й', code: 'KeyQ', altKey: true, ctrlKey: false, shiftKey: false, metaKey: false }, shortcut),
+  'a non-Latin layout still matches the PHYSICAL letter key',
+)
+report.ok(
+  !pure.matchesShortcut({ key: 'й', code: 'KeyW', altKey: true, ctrlKey: false, shiftKey: false, metaKey: false }, shortcut),
+  'a different physical key does not match',
+)
+const digitShortcut = pure.parseShortcut('Alt+1')
+report.ok(
+  pure.matchesShortcut({ key: '¡', code: 'Digit1', altKey: true, ctrlKey: false, shiftKey: false, metaKey: false }, digitShortcut),
+  'macOS Option+1 still matches Alt+1 (the character is not "1")',
+)
 
 console.log('\nquick actions')
 // P0-1/P0-2: one-click quick actions. The config list is language-neutral
@@ -2596,6 +2610,70 @@ report.equal(JSON.parse(sharedStorage.getItem(PERSIST_KEY)).cards.length, 1, 'th
 managerActions.deleteHistoryCard(reloadClient.module.api.snapshot().history[0].id)
 report.equal(reloadClient.module.api.snapshot().history.length, 0, 'deleting the last entry empties durable history')
 report.equal(JSON.parse(sharedStorage.getItem(PERSIST_KEY)).cards.length, 0, 'an empty durable set is written, not skipped')
+
+// 3.1.0 (A5 client-side): the restore filter shipped in 2.3.x, but it read
+// `store.state.sessionId` at BOOT — before any slot renders, so the value was
+// always null and the filter never removed a foreign card. The session probe
+// now applies it once the id is actually known.
+console.log('\nsession handshake after restore')
+{
+  const handshakeStorage = createLocalStorageStub()
+  handshakeStorage.setItem(PERSIST_KEY, JSON.stringify({
+    version: 3,
+    cards: [{
+      id: 'foreign-1',
+      question: '别的会话问过什么？',
+      selected: '别的会话选中的字',
+      text: '别的会话的答案',
+      status: 'done',
+      sessionId: 'session-A',
+      createdAt: 1,
+    }],
+  }))
+  const handshakeClient = loadClientModule({ fetchImpl: hostFetch, storage: handshakeStorage, language: 'zh-CN' })
+  const handshakeCtx = makeClientCtx({ services: { betterSidebar: betterSidebarService() } })
+  handshakeClient.module.apply(handshakeCtx.ctx)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  report.equal(
+    handshakeClient.module.api.snapshot().cards.length,
+    1,
+    'the boot replay surfaces the card while the session is still unknown',
+  )
+  const handshakeProbe = handshakeCtx.find('conversation.input.right', pure.IDS.sessionProbe)
+  expandTree(handshakeClient.shim.React.createElement(handshakeProbe.component, { sessionId: 'session-B' }))
+  handshakeClient.shim.flushEffects()
+  report.equal(
+    handshakeClient.module.api.snapshot().sessionId,
+    'session-B',
+    'the probe captures the live session',
+  )
+  report.equal(
+    handshakeClient.module.api.snapshot().cards.length,
+    0,
+    'a restored card that names another conversation is dropped from the live cards',
+  )
+  report.equal(
+    handshakeClient.module.api.snapshot().history.length,
+    1,
+    'the foreign entry stays in durable history (nothing is deleted)',
+  )
+  const handshakeActions = handshakeCtx.find('shell.overlay', pure.IDS.overlay).component().props.actions
+  report.equal(
+    handshakeActions.restoreHistoryCard('foreign-1'),
+    false,
+    'restoring a foreign entry is refused even when a rail is available',
+  )
+  report.equal(
+    handshakeClient.module.api.snapshot().toast,
+    pure.dict.zh.historyForeignSession,
+    'the refusal names the conversation mismatch',
+  )
+  report.equal(
+    handshakeClient.module.api.snapshot().cards.length,
+    0,
+    'the refused restore paints nothing in the current rail',
+  )
+}
 
 // 用户要求（2026-10-23）：主对话承载的问答不算卡片记录。侧边卡片的
 // durable history 只收 carrier === 'side'，所以「改发到主对话」的问答既不进

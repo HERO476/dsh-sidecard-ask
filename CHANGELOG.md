@@ -1,5 +1,26 @@
 # Changelog
 
+## 3.1.0（未发布）
+
+**主题：把「守卫存在但没接线」的三处静默降级接上。** 本轮只改已被代码或测试证明的错误行为，不动发布版本号。
+
+### 宿主
+
+- **A5：profile 身份不再放模块作用域**。`hostProfileName` 是模块级变量，同一进程里第二次 `apply()`（桌面 + 网页两个宿主共用进程、或测试里连开两个宿主）会覆盖第一次的名字，随后两个宿主读写同一个 `config.<profile>.json`。现在 `apply()` 内部捕获 `hostProfile` 并显式传给 `readPersistedConfig` / `writePersistedConfig` / `profileSource`；导出的默认值仍是 env 驱动，裸 `node` 行为不变。回归：`test/smoke-test.mjs` 连开 `desktop`、`web` 两个宿主后从第一个保存，断言写入的是 `config.desktop.json`。
+- **activation 面上的 `toolFilter` 不再算「已生效」**（安全）。`startActivation` 的请求体没有 `toolFilter` 成员，但 `readonlyGuard` 只看能力位：宿主同时暴露 `toolFilter` 能力与 activation 面时，`/ask` 会**以完整工具集启动子代理**，而 start 帧仍上报 `toolFilter: "applied"`。现在能力位只在启动路径真能携带它时才算数（`filterSupported` 增加 `!usesActivationApi(...)`），无法携带时按 `readonly-unavailable` 失败关闭，`/state` 的 `readonly.viable` 同步为 false。
+- **activation 面上的 `persona` 不再被整体丢弃**。同一原因：`personaSupported` 为 true 时 persona 既不走请求（该面不转发）也不进 prompt，答案风格/语言指令全部丢失。现在该面一律内联进 prompt，start 帧如实上报 `persona: "prompt"`。
+
+### 客户端
+
+- **跨会话恢复过滤真正生效（A5 客户端侧）**。`restorePersisted()` 在 boot 时读取 `store.state.sessionId`，而该值要等槽位渲染后才有 —— 所以 2.3.x 的「别的会话不许浮出来」过滤器永远拿到 null。现在回放的卡片带 `restored` 标记，`SessionProbe` 拿到会话 id 后调用 `adoptSession()` 丢弃可证明属于其他会话的卡片（原条目保留在历史里）。
+- **native 右栏的卡片槽随会话切换**。native 的 tab body 不携带会话信息，`surfaces.native.cardId` 是进程级单槽：切到 B 会话后，B 恢复出来的 tab 会画 A 会话的答案。`adoptSession()` 会把槽位指向当前会话自己打开的卡片，没有则置空。
+- **历史管理器拒绝恢复其他会话的条目**。全局历史按 origin 共享，过去点击恢复会把别的会话的卡片挂到当前右栏、追问却发回原会话。现在直接拒绝并提示「该记录属于其他会话」，条目仍留在历史里。
+- **快捷键按物理键兜底**。`matchesShortcut` 只比较 `event.key`：俄文/中文布局下 `Cmd+K` 的 `key` 是 `л`，macOS 的 `Option+1` 是 `¡`，字母/数字快捷键因此静默失效。现在对 `KeyA–Z` / `Digit0–9` 在字符不匹配时回退到 `event.code`，标点仍按字符判定。
+
+### 测试
+
+`npm test`（verify 94 / contract 1611 / smoke 486，含 `tools/gen-locale.mjs --check`）全绿；新增回归覆盖：双宿主 profile 隔离、activation 面只读拒绝与 persona 内联、boot 后会话握手丢弃外来卡、外来历史恢复拒绝、非拉丁布局/`Option+1` 快捷键。真机（DSH 桌面端 + 右栏插件）未验证。
+
 ## 3.0.5
 
 **主题：DSH 0.3.0 代际放行。** 桌面端在 2026-12-12 升到 `@deepseek-ai/dsh-desktop@0.3.0-rc.1`（内置 `dsh` 同版本），而 3.0.4 的 `engines.dsh` 三条区间全部以 `<0.3.0-0` 封顶 —— 宿主不是降级运行，是**整包跳过**。
