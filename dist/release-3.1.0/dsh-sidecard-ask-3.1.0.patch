@@ -1,0 +1,655 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ef12340..23b0dfe 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,26 @@
+ # Changelog
+ 
++## 3.1.0
++
++**主题：把「守卫存在但没接线」的三处静默降级接上。** 只改已被代码或测试证明的错误行为；零构建、零运行时依赖、纯 ESM 与 `engines.dsh` 均未变。
++
++### 宿主
++
++- **A5：profile 身份不再放模块作用域**。`hostProfileName` 是模块级变量，同一进程里第二次 `apply()`（桌面 + 网页两个宿主共用进程、或测试里连开两个宿主）会覆盖第一次的名字，随后两个宿主读写同一个 `config.<profile>.json`。现在 `apply()` 内部捕获 `hostProfile` 并显式传给 `readPersistedConfig` / `writePersistedConfig` / `profileSource`；导出的默认值仍是 env 驱动，裸 `node` 行为不变。回归：`test/smoke-test.mjs` 连开 `desktop`、`web` 两个宿主后从第一个保存，断言写入的是 `config.desktop.json`。
++- **activation 面上的 `toolFilter` 不再算「已生效」**（安全）。`startActivation` 的请求体没有 `toolFilter` 成员，但 `readonlyGuard` 只看能力位：宿主同时暴露 `toolFilter` 能力与 activation 面时，`/ask` 会**以完整工具集启动子代理**，而 start 帧仍上报 `toolFilter: "applied"`。现在能力位只在启动路径真能携带它时才算数（`filterSupported` 增加 `!usesActivationApi(...)`），无法携带时按 `readonly-unavailable` 失败关闭，`/state` 的 `readonly.viable` 同步为 false。
++- **activation 面上的 `persona` 不再被整体丢弃**。同一原因：`personaSupported` 为 true 时 persona 既不走请求（该面不转发）也不进 prompt，答案风格/语言指令全部丢失。现在该面一律内联进 prompt，start 帧如实上报 `persona: "prompt"`。
++
++### 客户端
++
++- **跨会话恢复过滤真正生效（A5 客户端侧）**。`restorePersisted()` 在 boot 时读取 `store.state.sessionId`，而该值要等槽位渲染后才有 —— 所以 2.3.x 的「别的会话不许浮出来」过滤器永远拿到 null。现在回放的卡片带 `restored` 标记，`SessionProbe` 拿到会话 id 后调用 `adoptSession()` 丢弃可证明属于其他会话的卡片（原条目保留在历史里）。
++- **native 右栏的卡片槽随会话切换**。native 的 tab body 不携带会话信息，`surfaces.native.cardId` 是进程级单槽：切到 B 会话后，B 恢复出来的 tab 会画 A 会话的答案。`adoptSession()` 会把槽位指向当前会话自己打开的卡片，没有则置空。
++- **历史管理器拒绝恢复其他会话的条目**。全局历史按 origin 共享，过去点击恢复会把别的会话的卡片挂到当前右栏、追问却发回原会话。现在直接拒绝并提示「该记录属于其他会话」，条目仍留在历史里。
++- **快捷键按物理键兜底**。`matchesShortcut` 只比较 `event.key`：俄文/中文布局下 `Cmd+K` 的 `key` 是 `л`，macOS 的 `Option+1` 是 `¡`，字母/数字快捷键因此静默失效。现在对 `KeyA–Z` / `Digit0–9` 在字符不匹配时回退到 `event.code`，标点仍按字符判定。
++
++### 测试
++
++`npm test`（verify 94 / contract 1611 / smoke 486，含 `tools/gen-locale.mjs --check`）全绿；新增回归覆盖：双宿主 profile 隔离、activation 面只读拒绝与 persona 内联、boot 后会话握手丢弃外来卡、外来历史恢复拒绝、非拉丁布局/`Option+1` 快捷键。真机（DSH 桌面端 + 右栏插件）未验证。
++
+ ## 3.0.5
+ 
+ **主题：DSH 0.3.0 代际放行。** 桌面端在 2026-12-12 升到 `@deepseek-ai/dsh-desktop@0.3.0-rc.1`（内置 `dsh` 同版本），而 3.0.4 的 `engines.dsh` 三条区间全部以 `<0.3.0-0` 封顶 —— 宿主不是降级运行，是**整包跳过**。
+diff --git a/NODE-HOST-CONTRACT.md b/NODE-HOST-CONTRACT.md
+index bd90e0f..5135767 100644
+--- a/NODE-HOST-CONTRACT.md
++++ b/NODE-HOST-CONTRACT.md
+@@ -12,7 +12,7 @@
+ 
+ 1. **这个插件不是"可选 Node"**：它 import 了 `node:fs` / `node:os` / `node:path` / `node:net` / `node:tls`，用了全局 `Buffer` 与 `process.env`，并且把 Node 的 `(req, res)` 双流对象**直接当成契约**（`req.on('data'|'end'|'error')`、`res.write` 分块刷出 SSE）。**换宿主 = 换运行时语义，不是换 HTTP 框架。**
+ 2. **硬依赖只有两条链路**：①`webServer` 注册路由 + 这套 req/res 语义；②前端 `window.__ModuleLoader__` + React + 具名槽位。其余（`subagents` / `tools` / `connection` / `sidebarRightTabs` / `sidebarRight` / `betterSidebar`）**全是软依赖**：拿不到就降级，插件照跑。
+-3. **最容易被忽略的一条**：`Buffer` 与 `Buffer.byteLength` 被用于响应体长度与请求体拼接（`index.js:2115`、`index.js:2080`）。任何宿主必须提供 UTF-8 字节语义的等价物，否则 `content-length` 一算错就会挂住连接。
++3. **最容易被忽略的一条**：`Buffer` 与 `Buffer.byteLength` 被用于响应体长度与请求体拼接（`index.js:2120`、`index.js:2085`）。任何宿主必须提供 UTF-8 字节语义的等价物，否则 `content-length` 一算错就会挂住连接。
+ 
+ ---
+ 
+@@ -40,7 +40,7 @@
+ 
+ `[源码]`
+ 
+-- 插件是 **ESM**（`package.json` `"type": "module"`），入口 `index.js` **没有 default 导出**：loader 认的是四个具名符号——`name`（`index.js:44`）、`inject`（`index.js:47`，硬依赖声明数组）、`PLUGIN_VERSION`（`index.js:50`），以及真正的入口函数 `apply(ctx, patchConfig)`（`index.js:3508`）。四者合起来就是 Cordis 的「模块对象形态」插件；照着找 `export default` 会一无所获。
++- 插件是 **ESM**（`package.json` `"type": "module"`），入口 `index.js` **没有 default 导出**：loader 认的是四个具名符号——`name`（`index.js:44`）、`inject`（`index.js:47`，硬依赖声明数组）、`PLUGIN_VERSION`（`index.js:50`），以及真正的入口函数 `apply(ctx, patchConfig)`（`index.js:3530`）。四者合起来就是 Cordis 的「模块对象形态」插件；照着找 `export default` 会一无所获。
+ - 硬依赖声明：**只有** `webServer`
+ 
+   ```js
+@@ -86,7 +86,7 @@
+ 
+ ### 4.1 注册形状
+ 
+-`[源码]` `index.js:4443` 起（prefix/方法名解析在 `index.js:4196`）：
++`[源码]` `index.js:4466` 起（prefix/方法名解析在 `index.js:4196`）：
+ 
+ ```js
+ ctx.webServer.register({
+@@ -128,7 +128,7 @@ ctx.webServer.register({ kind: 'exact', path: '/sidecard-ask/api/state', handler
+ 
+ ### 4.3 请求体读取
+ 
+-`[源码]` `index.js:2115` `readJsonBody`：
++`[源码]` `index.js:2120` `readJsonBody`：
+ 
+ - 流式累积 chunk，累计超过 **`1 << 20` 字节（1 MiB）** 立即 `req.destroy()` 并抛 `{code:'too-large'}` → 客户端收 400。
+ - **空体返回 `null`**（不是 `{}`，也不是错误）。
+@@ -137,7 +137,7 @@ ctx.webServer.register({ kind: 'exact', path: '/sidecard-ask/api/state', handler
+ 
+ ### 4.4 响应与错误形状
+ 
+-`[源码]` `writeJson`（`index.js:2080`）设置的三个头是硬要求：
++`[源码]` `writeJson`（`index.js:2085`）设置的三个头是硬要求：
+ 
+ ```
+ content-type: application/json; charset=utf-8
+@@ -145,7 +145,7 @@ cache-control: no-store
+ content-length: Buffer.byteLength(body)     // UTF-8 字节数，不是字符串长度
+ ```
+ 
+-成功：`{"ok":true,"value":<任意>}`；失败：`{"ok":false,"error":{"code":"<token>","message":"<中文可读>"}}`（`writeError`，`index.js:2103`）。
++成功：`{"ok":true,"value":<任意>}`；失败：`{"ok":false,"error":{"code":"<token>","message":"<中文可读>"}}`（`writeError`，`index.js:2108`）。
+ 
+ `[实测]` 线上真实响应（未登录访问）：
+ 
+@@ -188,19 +188,19 @@ const API_METHODS = ['ping', 'diag', 'state', 'ask', 'cancel', 'config', 'reset'
+ 
+ ### 5.2 两道闸门，顺序不可换
+ 
+-`[源码]` `routeHandler`（`index.js:4443`）顺序是：**信任围栏 → 方法名校验 → ping/diag（免会话）→ 鉴权 → 写操作标记 → 业务**。
++`[源码]` `routeHandler`（`index.js:4466`）顺序是：**信任围栏 → 方法名校验 → ping/diag（免会话）→ 鉴权 → 写操作标记 → 业务**。
+ 
+ > 2.3.3：`diag` 与 `ping` 在鉴权之前返回；其余一切方法都要过闸门 2。
+ 
+ > 3.0.0（2026-11-30 适配）：为适配 0.2.3 的宿主路由鉴权，注册时显式声明 `auth` —— 仅 `ping`/`diag` 为 `anonymous`，其余为 `required`。这样"免会话"由宿主与插件**共同**保证：宿主在准入阶段跳过这两个端点的凭据检查，插件仍执行信任围栏与（`diag` 的）回环检查。旧宿主忽略该字段，行为不变。
+ 
+-**闸门 1 · 信任围栏** `isTrustedRequest(req, trustedHosts)`（`index.js:1922`）—— 2.1.15 起真正的判定在
+-`fenceVerdict(req, trustedHosts)`（`index.js:1979`），前者只是它的布尔外壳：
++**闸门 1 · 信任围栏** `isTrustedRequest(req, trustedHosts)`（`index.js:1927`）—— 2.1.15 起真正的判定在
++`fenceVerdict(req, trustedHosts)`（`index.js:1984`），前者只是它的布尔外壳：
+ 
+ 1. 必须有 `host` 头，且能构成合法 authority，否则拒（`reason: no-host` / `bad-host`）。
+ 2. `trustedHosts` 里带端口 → 比 `host:port` 全等；不带端口 → 只比 hostname。
+ 3. hostname 既非 loopback 又不在 `trustedHosts` → 拒（`untrusted-host`）。
+-   - loopback 判定（`isLoopbackHostname`，`index.js:1653`）：`localhost`、`[::1]`、`127.x.y.z`（四段、每段 1–3 位数字且 ≤255）。**不含 `::ffff:127.0.0.1`、不含 `0.0.0.0`**。
++   - loopback 判定（`isLoopbackHostname`，`index.js:1658`）：`localhost`、`[::1]`、`127.x.y.z`（四段、每段 1–3 位数字且 ≤255）。**不含 `::ffff:127.0.0.1`、不含 `0.0.0.0`**。
+ 4. `sec-fetch-site: cross-site` → 拒（`cross-site`）。
+ 5. 有 `origin` → 必须与 `host` 的**完整 authority** 相同（端口不同即不同源）；无 `origin` → 放行。
+    - `dsh-app://` 开头的 Origin（旧桌面外壳页自己的 origin）→ `desktop-origin`。
+@@ -215,7 +215,7 @@ const API_METHODS = ['ping', 'diag', 'state', 'ask', 'cancel', 'config', 'reset'
+ 而 `dsh-app://app` 与 `Origin: null` **无法**用 `trustedHosts` 修好（条目会被解析成 authority，
+ 自定义 scheme 与不透明源都没有 host 可匹配），文案把人引向了错误的配置项。
+ 
+-**闸门 2 · 会话认证** `authRejection(req)`（`index.js:4227`）—— 返回值语义是这份契约里最需要精确复制的一段：
++**闸门 2 · 会话认证** `authRejection(req)`（`index.js:4249`）—— 返回值语义是这份契约里最需要精确复制的一段：
+ 
+ | `connection.requestRejection(req)` 返回 | 插件行为 |
+ |---|---|
+@@ -237,7 +237,7 @@ const API_METHODS = ['ping', 'diag', 'state', 'ask', 'cancel', 'config', 'reset'
+ 
+ ## §6 R5 · SSE 契约
+ 
+-`[源码]` `openSse`（`index.js:2171`）：
++`[源码]` `openSse`（`index.js:2176`）：
+ 
+ 响应头：
+ 
+@@ -265,7 +265,7 @@ data: <JSON>\n
+ 
+ ## §7 R6 · 子代理（两代 API 并存）
+ 
+-`[源码]` `index.js:2333` `subagentsService()` / `usesActivationApi()` / `activationSpecShape()` / `startSubagent()`：
++`[源码]` `index.js:2338` `subagentsService()` / `usesActivationApi()` / `activationSpecShape()` / `startSubagent()`：
+ 
+ - 服务被认为"可启动"的条件：`typeof service.start === 'function' || typeof service.startActivation === 'function'`。
+ - **旧面（≤0.2.1-alpha.1）**：`service.start(provider, request)` → 返回 `{ id, localAgent?, result: Promise, dispose }`。
+@@ -290,7 +290,7 @@ ctx.on('session/event', (session, event) => …)   // index.js:1710（event.type
+ 
+ ## §8 R7 · 工具白名单
+ 
+-`[源码]` `readOnlyToolFilter(ctx)`（`index.js:1609`）：
++`[源码]` `readOnlyToolFilter(ctx)`（`index.js:1614`）：
+ 
+ - `ctx.get('tools')`：
+   - 无服务（`undefined`）→ `undefined`（= 不限制，子代理继承全量工具）。
+diff --git a/client.js b/client.js
+index c9ecad9..f4d2550 100644
+--- a/client.js
++++ b/client.js
+@@ -162,7 +162,7 @@ window.__ModuleLoader__.load({
+      * the Host and the module's `api.version` both read it, so a report can
+      * never claim a generation the browser is not actually running.
+      */
+-const CLIENT_VERSION = '3.0.5'
++const CLIENT_VERSION = '3.1.0'
+ 
+     /**
+      * Tab kind served by the DSH native right rail (also its implementation id).
+@@ -1069,6 +1069,7 @@ const CLIENT_VERSION = '3.0.5'
+         historyClearConfirm: '确定清空全部历史卡片吗？此操作不可撤销。',
+         historyClearDone: '历史已清空',
+         historyRestored: '已恢复到浮层',
++        historyForeignSession: '该记录属于其他会话，已保留在历史里',
+         historyCount: '{n} 条',
+         historyDeleted: '已删除',
+         cardKeysHint: '键盘：R 重试 · C 复制 · Esc 取消聚焦',
+@@ -1355,6 +1356,7 @@ const CLIENT_VERSION = '3.0.5'
+         historyClearConfirm: 'Clear every history card? This cannot be undone.',
+         historyClearDone: 'History cleared',
+         historyRestored: 'Restored to the floating layer',
++        historyForeignSession: 'That record belongs to another conversation and stays in history',
+         historyCount: '{n} cards',
+         historyDeleted: 'Deleted',
+         cardKeysHint: 'Keys: R retry · C copy · Esc unfocus',
+@@ -2312,7 +2314,19 @@ const CLIENT_VERSION = '3.0.5'
+     function matchesShortcut(event, facts) {
+       if (facts === null) return false
+       const key = String(event.key ?? '').toLowerCase()
+-      if (key !== facts.key) return false
++      if (key !== facts.key) {
++        // 3.1.0: `event.key` is the CHARACTER the layout produces, not the key
++        // the user pressed. On a Russian/Chinese layout `Cmd+K` arrives as
++        // `key: 'л'`, and macOS turns Option+1 into `'¡'`, so every
++        // letter/digit accelerator silently stopped matching there. Fall back
++        // to the physical key (layout independent) for exactly A–Z and 0–9;
++        // punctuation keeps the `key` rule because its physical name is not
++        // the character the user typed.
++        const code = String(event.code ?? '')
++        const physical = /^Key([A-Z])$/.exec(code)?.[1]
++          ?? (/^Digit([0-9])$/.exec(code)?.[1])
++        if (physical === undefined || physical.toLowerCase() !== facts.key) return false
++      }
+       return event.ctrlKey === facts.ctrl
+         && event.altKey === facts.alt
+         && event.shiftKey === facts.shift
+@@ -6361,6 +6375,44 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
+         feedbackDialog)
+     }
+ 
++    /**
++     * Re-apply the session filter once the session is actually known.
++     *
++     * `restorePersisted()` runs before any slot renders, so
++     * `store.state.sessionId` is ALWAYS null at that moment: the "foreign
++     * session" filter in `restorePersisted` therefore never removed anything,
++     * and a reload in conversation B surfaced conversation A's restored cards
++     * (and the follow-up button published into A). The probe calls this as soon
++     * as the session id arrives; the entries themselves stay in `history`, so
++     * nothing is lost.
++     * @param {string|null|undefined} sessionId - the live session id.
++     */
++    /** The session whose ownership the surface slot currently reflects. */
++    let adoptedSession = null
++
++    function adoptSession(sessionId) {
++      if (typeof sessionId !== 'string' || sessionId === '') return
++      if (adoptedSession === sessionId) return
++      adoptedSession = sessionId
++      const foreign = store.state.cards.filter(card => card?.restored === true
++        && card.surface === null
++        && card.open !== true
++        && typeof card.sessionId === 'string'
++        && card.sessionId !== ''
++        && card.sessionId !== sessionId)
++      if (foreign.length > 0) {
++        const drop = new Set(foreign.map(card => card.id))
++        store.set({ cards: store.state.cards.filter(card => !drop.has(card.id)) })
++      }
++      // The native rail hands the card body NO tab/session information, so its
++      // id is one process-wide slot. Leaving the previous session's id there
++      // painted that session's answer in a restored tab of the new one; point
++      // the slot at whatever THIS session opened, or nothing.
++      const key = ownerKeyOf(sessionId)
++      surfaces.native.cardId = surfaces.native.owners.get(key) ?? null
++      surfaces.better.cardId = surfaces.better.owners.get(key) ?? null
++    }
++
+     /** Session probe: an invisible entry in the composer tool row. */
+     function SessionProbe(props) {
+       const sessionId = props?.sessionId
+@@ -6372,6 +6424,7 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
+         if (typeof sessionId === 'string' && sessionId !== '' && store.state.sessionId !== sessionId) {
+           store.set({ sessionId })
+         }
++        adoptSession(sessionId)
+         if (actions !== undefined && actions !== null) capturedComposerActions = actions
+       }, [sessionId, actions])
+       return null
+@@ -6753,6 +6806,9 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
+               // opens it again (restoreHistoryCard picks a rail at that point).
+               surface: null,
+               open: false,
++              // Not persisted: marks a card this boot replayed from storage, so
++              // the session handshake can drop one it can prove is foreign.
++              restored: true,
+               history: Array.isArray(entry.history)
+                 ? entry.history
+                     .filter(turn => turn !== null && typeof turn === 'object')
+@@ -7016,6 +7072,20 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
+           restoreHistoryCard(id) {
+             const entry = store.state.history.find(item => item.id === id)
+             if (entry === undefined) return false
++            // 3.1.0: the manager is per-ORIGIN, so it lists answers from every
++            // conversation. Opening one here would paint it in the CURRENT
++            // rail while its follow-up button still targets the session that
++            // asked, which is how A's question ended up in B. Keep it in the
++            // history and say why instead of opening a misattributed tab.
++            const liveSession = typeof store.state.sessionId === 'string' && store.state.sessionId !== ''
++              ? store.state.sessionId
++              : null
++            if (liveSession !== null
++              && typeof entry.sessionId === 'string' && entry.sessionId !== ''
++              && entry.sessionId !== liveSession) {
++              toast(t('historyForeignSession'))
++              return false
++            }
+             const existing = store.state.cards.find(card => card.id === id)
+             const card = existing ?? historyEntryToCard(entry)
+             const { adapter } = pickSurface(store.state.config.sideSurface)
+diff --git a/index.js b/index.js
+index 756018f..8747b6c 100644
+--- a/index.js
++++ b/index.js
+@@ -47,7 +47,7 @@ export const name = 'dsh-sidecard-ask'
+ export const inject = ['webServer']
+ 
+ /** Version of this plugin (kept in step with package.json by test/verify.mjs). */
+-export const PLUGIN_VERSION = '3.0.5'
++export const PLUGIN_VERSION = '3.1.0'
+ 
+ /** Route prefix of the plugin's own API. */
+ export const ROUTE_PREFIX = '/sidecard-ask/api'
+@@ -1530,7 +1530,7 @@ export function configDir() {
+  * harness, bare `node` runs) keeps the historical path exactly.
+  * @returns {string} absolute file path.
+  */
+-export function configFilePath(profileOverride = hostProfileName) {
++export function configFilePath(profileOverride = '') {
+   return configPathFor(profileOverride)
+ }
+ 
+@@ -1556,8 +1556,13 @@ export function configPathFor(profile) {
+  * `DSH_PROFILE` is exported for CLI children; the long-running host process
+  * never sets it, so an env-only lookup made every profile share one file. The
+  * host publishes the real identity as the `profileContext` service.
++ *
++ * The name is NOT stored in module scope (3.1.0, architecture review A5):
++ * module state is shared by every activation in the process, so a second
++ * `apply()` clobbered the first host's profile and both then read/wrote ONE
++ * file. It is captured in `apply()` and threaded through the config helpers
++ * explicitly; the exported defaults stay env-driven for bare `node` runs.
+  */
+-let hostProfileName = ''
+ 
+ /**
+  * Read the profile name out of the host's `profileContext` service.
+@@ -1587,7 +1592,7 @@ export function profileNameFromContext(ctx) {
+  * @param {string} [profile] - the captured profile name.
+  * @returns {'profile-context'|'env'|'shared'} the source.
+  */
+-export function profileSource(profile = hostProfileName) {
++export function profileSource(profile = '') {
+   if (typeof profile === 'string' && profile.trim() !== '') return 'profile-context'
+   const fromEnv = typeof process.env.DSH_PROFILE === 'string' ? process.env.DSH_PROFILE.trim() : ''
+   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(fromEnv) ? 'env' : 'shared'
+@@ -2392,7 +2397,11 @@ function createSideEngine(ctx, configOf) {
+     // capability objects actually honour. `persona` and `toolFilter` are NOT
+     // sent at all — no published `SubagentCapabilities` advertises them and
+     // `SubagentStartRequest` has no such members, so they were dead weight
+-    // that made the start frame claim a guard the host never applied.
++    // that made the start frame claim a guard the host never applied. The ask
++    // path therefore gates BOTH capabilities on this face being absent
++    // (`personaSupported` / `filterSupported` in `readonlyGuard`), so the
++    // persona is inlined and a requested read-only run fails closed instead of
++    // running unrestricted here.
+     const startRequest = {
+       prompt: fields.prompt,
+       parent: fields.parent,
+@@ -2665,7 +2674,15 @@ function createSideEngine(ctx, configOf) {
+     const caps = providerCapabilities(name)
+     const preset = typeof config.sideAgentPreset === 'string' ? config.sideAgentPreset.trim() : ''
+     const presetInForce = config.sideTools === 'readonly' && preset !== '' && caps?.agentPreset === true
+-    const filterSupported = caps?.toolFilter === true
++    // 3.1.0: a capability is only a carrier when the START PATH can actually
++    // carry it. `startSubagent` speaks `startActivation` whenever the service
++    // has no legacy `start`, and that request shape has no `toolFilter` member
++    // (see the note there), so a host that advertises the capability while
++    // running the activation face used to be counted as guarded: the child
++    // inherited every tool and the start frame said `toolFilter: 'applied'`.
++    // Treating it as unsupported makes the guard fail CLOSED (`/ask` refuses
++    // with `readonly-unavailable`) instead of silently running unrestricted.
++    const filterSupported = caps?.toolFilter === true && !usesActivationApi(subagentsService())
+     // Asked whenever read-only is requested, even when the host advertises no
+     // filter channel: `blocked` is what names the failure (`no-readonly-guard`),
+     // and a host that lost the channel still needs that reason rather than the
+@@ -2907,7 +2924,11 @@ function createSideEngine(ctx, configOf) {
+       // `persona` and `toolFilter` are optional start fields: a provider that
+       // does not advertise them must not receive them, so the persona degrades
+       // into the prompt text and a missing tool filter is reported on the wire.
+-      const personaSupported = caps?.persona === true
++      // The activation path drops both fields unconditionally (see
++      // `startSubagent`), so advertising them there is not a reason to keep the
++      // persona out of the prompt: doing that silently lost the answer-shape
++      // instructions on every 0.2.1-alpha.2+ host (3.1.0).
++      const personaSupported = caps?.persona === true && !usesActivationApi(subagentsService())
+       const toolFilterSupported = verdict.filterSupported
+       // The preset channel is the one that actually works on this host: the
+       // capability object advertises `agentPreset`, and `startLocal` forwards
+@@ -3364,11 +3385,12 @@ function readConfigFile(path, logger) {
+  * file name becomes profile-aware. The shared file is never moved or deleted:
+  * an older plugin build still reads it.
+  * @param {object} [logger] - optional ctx.logger.
++ * @param {string} [profile] - this activation's profile name.
+  * @returns {{data: Record<string, unknown>, path: string, present: boolean,
+  *   inheritedFrom?: string, error?: string}}
+  */
+-function readPersistedConfig(logger) {
+-  const path = configFilePath()
++function readPersistedConfig(logger, profile = '') {
++  const path = configFilePath(profile)
+   const own = readConfigFile(path, logger)
+   if (own.present === true) return own
+   const legacy = join(configDir(), 'config.json')
+@@ -3462,11 +3484,12 @@ function pruneBackups(path, logger) {
+  * Always writes THIS profile's file, never the shared one.
+  * @param {Record<string, unknown>} data - the user layer.
+  * @param {object} [logger] - optional ctx.logger.
++ * @param {string} [profile] - this activation's profile name.
+  * @returns {{ok: boolean, path: string, error?: string}} the outcome.
+  */
+-function writePersistedConfig(data, logger) {
++function writePersistedConfig(data, logger, profile = '') {
+   const dir = configDir()
+-  const path = configFilePath()
++  const path = configFilePath(profile)
+   const temp = `${path}.tmp`
+   try {
+     // POSIX hardening: the file holds the SMTP password, so it must not be
+@@ -3506,10 +3529,10 @@ function writePersistedConfig(data, logger) {
+  * @param {Record<string, unknown>|undefined} patchConfig - the bundle row config.
+  */
+ export function apply(ctx, patchConfig) {
+-  // Re-scope the module's default config path to THIS host. A boot without a
+-  // profile service therefore falls back to the shared file instead of keeping
+-  // a previous host's name (two hosts in one process must not share a path).
+-  hostProfileName = profileNameFromContext(ctx)
++  // Capture THIS host's profile identity in the activation closure. A module
++  // variable was shared by every activation in the process, so booting a second
++  // host made the first one read and write the second one's file (A5).
++  const hostProfile = profileNameFromContext(ctx)
+   /**
+    * What the file ON DISK says right now (2.3.4, architecture review A4).
+    *
+@@ -3519,7 +3542,7 @@ export function apply(ctx, patchConfig) {
+    * for ("has this file been migrated?") with a stale value. It is re-bound by
+    * every write below.
+    */
+-  let persisted = readPersistedConfig(ctx.logger)
++  let persisted = readPersistedConfig(ctx.logger, hostProfile)
+   /**
+    * What the file said WHEN THIS PLUGIN LOADED (2.3.5, architecture review).
+    *
+@@ -3824,7 +3847,7 @@ export function apply(ctx, patchConfig) {
+         // Where the profile segment of the config path came from. `shared`
+         // (no profileContext service, no DSH_PROFILE) is the web host's normal
+         // state — it is exactly why per-profile files never appear there.
+-        profileSource: profileSource(),
++        profileSource: profileSource(hostProfile),
+         patchKeys: Object.keys(sanitizeLayer(patchConfig)),
+       },
+       capabilities: {
+@@ -4145,7 +4168,7 @@ export function apply(ctx, patchConfig) {
+       : []
+     const cleanedKeys = persistedKeys.filter(key => key !== 'schemaVersion'
+       && !Object.prototype.hasOwnProperty.call(nextLayer, key))
+-    const saved = writePersistedConfig(nextLayer, ctx.logger)
++    const saved = writePersistedConfig(nextLayer, ctx.logger, hostProfile)
+     if (!saved.ok) {
+       writeError(res, 500, 'persist-failed', saved.error ?? '配置写入失败')
+       return
+@@ -4160,7 +4183,7 @@ export function apply(ctx, patchConfig) {
+   /** `/reset` — drop the user layer, restoring the patch layer. */
+   const handleReset = (_req, res) => {
+     userLayer = {}
+-    const saved = writePersistedConfig(userLayer, ctx.logger)
++    const saved = writePersistedConfig(userLayer, ctx.logger, hostProfile)
+     if (saved.ok) persisted = { ...persisted, present: true, schemaVersion: CONFIG_SCHEMA_VERSION }
+     recompute(saved.ok ? [] : ['重置时写入失败，本次运行按 patch 配置生效'])
+     handleState(res)
+diff --git a/package.json b/package.json
+index 5e38703..b028995 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "dsh-sidecard-ask",
+-  "version": "3.0.5",
++  "version": "3.1.0",
+   "description": "DSH 划词追问（侧边卡片作答）：在聊天区与任务区选中文本就地追问，答案由独立子代理在侧边卡片里流式呈现，也可选择落回主对话。",
+   "type": "module",
+   "main": "index.js",
+diff --git a/test/contract-test.mjs b/test/contract-test.mjs
+index 00b3783..c3406ec 100644
+--- a/test/contract-test.mjs
++++ b/test/contract-test.mjs
+@@ -660,6 +660,20 @@ report.ok(
+   !pure.matchesShortcut({ key: 'q', altKey: false, ctrlKey: false, shiftKey: false, metaKey: false }, shortcut),
+   'a bare Q does not match',
+ )
++// 3.1.0: the character a layout produces is not the key the user pressed.
++report.ok(
++  pure.matchesShortcut({ key: 'й', code: 'KeyQ', altKey: true, ctrlKey: false, shiftKey: false, metaKey: false }, shortcut),
++  'a non-Latin layout still matches the PHYSICAL letter key',
++)
++report.ok(
++  !pure.matchesShortcut({ key: 'й', code: 'KeyW', altKey: true, ctrlKey: false, shiftKey: false, metaKey: false }, shortcut),
++  'a different physical key does not match',
++)
++const digitShortcut = pure.parseShortcut('Alt+1')
++report.ok(
++  pure.matchesShortcut({ key: '¡', code: 'Digit1', altKey: true, ctrlKey: false, shiftKey: false, metaKey: false }, digitShortcut),
++  'macOS Option+1 still matches Alt+1 (the character is not "1")',
++)
+ 
+ console.log('\nquick actions')
+ // P0-1/P0-2: one-click quick actions. The config list is language-neutral
+@@ -2597,6 +2611,70 @@ managerActions.deleteHistoryCard(reloadClient.module.api.snapshot().history[0].i
+ report.equal(reloadClient.module.api.snapshot().history.length, 0, 'deleting the last entry empties durable history')
+ report.equal(JSON.parse(sharedStorage.getItem(PERSIST_KEY)).cards.length, 0, 'an empty durable set is written, not skipped')
+ 
++// 3.1.0 (A5 client-side): the restore filter shipped in 2.3.x, but it read
++// `store.state.sessionId` at BOOT — before any slot renders, so the value was
++// always null and the filter never removed a foreign card. The session probe
++// now applies it once the id is actually known.
++console.log('\nsession handshake after restore')
++{
++  const handshakeStorage = createLocalStorageStub()
++  handshakeStorage.setItem(PERSIST_KEY, JSON.stringify({
++    version: 3,
++    cards: [{
++      id: 'foreign-1',
++      question: '别的会话问过什么？',
++      selected: '别的会话选中的字',
++      text: '别的会话的答案',
++      status: 'done',
++      sessionId: 'session-A',
++      createdAt: 1,
++    }],
++  }))
++  const handshakeClient = loadClientModule({ fetchImpl: hostFetch, storage: handshakeStorage, language: 'zh-CN' })
++  const handshakeCtx = makeClientCtx({ services: { betterSidebar: betterSidebarService() } })
++  handshakeClient.module.apply(handshakeCtx.ctx)
++  await new Promise(resolve => setTimeout(resolve, 20))
++  report.equal(
++    handshakeClient.module.api.snapshot().cards.length,
++    1,
++    'the boot replay surfaces the card while the session is still unknown',
++  )
++  const handshakeProbe = handshakeCtx.find('conversation.input.right', pure.IDS.sessionProbe)
++  expandTree(handshakeClient.shim.React.createElement(handshakeProbe.component, { sessionId: 'session-B' }))
++  handshakeClient.shim.flushEffects()
++  report.equal(
++    handshakeClient.module.api.snapshot().sessionId,
++    'session-B',
++    'the probe captures the live session',
++  )
++  report.equal(
++    handshakeClient.module.api.snapshot().cards.length,
++    0,
++    'a restored card that names another conversation is dropped from the live cards',
++  )
++  report.equal(
++    handshakeClient.module.api.snapshot().history.length,
++    1,
++    'the foreign entry stays in durable history (nothing is deleted)',
++  )
++  const handshakeActions = handshakeCtx.find('shell.overlay', pure.IDS.overlay).component().props.actions
++  report.equal(
++    handshakeActions.restoreHistoryCard('foreign-1'),
++    false,
++    'restoring a foreign entry is refused even when a rail is available',
++  )
++  report.equal(
++    handshakeClient.module.api.snapshot().toast,
++    pure.dict.zh.historyForeignSession,
++    'the refusal names the conversation mismatch',
++  )
++  report.equal(
++    handshakeClient.module.api.snapshot().cards.length,
++    0,
++    'the refused restore paints nothing in the current rail',
++  )
++}
++
+ // 用户要求（2026-10-23）：主对话承载的问答不算卡片记录。侧边卡片的
+ // durable history 只收 carrier === 'side'，所以「改发到主对话」的问答既不进
+ // localStorage、也不进设置页的记录管理器；旧版本写进去的 main 条目在读取时
+diff --git a/test/smoke-test.mjs b/test/smoke-test.mjs
+index 0419eea..8448257 100644
+--- a/test/smoke-test.mjs
++++ b/test/smoke-test.mjs
+@@ -299,10 +299,13 @@ report.equal(
+ // streaming via session-id attribution (no live Agent handle exists).
+ console.log('\nmanaged-activations API (0.2.1-alpha.2+)')
+ const act = await boot({
+-  patch: { sideTools: 'readonly' },
++  // 3.1.0: the activation request shape cannot carry `toolFilter`, so a
++  // read-only run there needs the preset carrier (a toolFilter capability on
++  // this face is not a guard any more — see the refusal case below).
++  patch: { sideTools: 'readonly', sideAgentPreset: 'ro-preset' },
+   engineOptions: {
+     activationApi: true,
+-    capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: true },
++    capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: true, agentPreset: true },
+   },
+ })
+ const actState = (await callRoute(act.harness, '/state', { method: 'GET' })).json()
+@@ -323,6 +326,10 @@ report.equal(spec0.request.parent.id, 'session-alpha', 'the parent agent rides i
+ report.equal(spec0.request.prompt[0].type, 'text', 'the prompt rides inside the legacy nested request')
+ report.equal(spec0.request.persona, undefined, 'no persona field is sent: no published capability advertises one')
+ report.equal(spec0.request.toolFilter, undefined, 'no tool filter is sent: SubagentStartRequest has no such member')
++// 3.1.0: because neither field can travel on this face, the persona is INLINED
++// into the prompt instead of being dropped, and the wire says so.
++report.equal(actEvents[0].data.persona, 'prompt', 'the start frame names the prompt as the persona carrier')
++report.ok(act.engine.promptOf(0).includes('selection-answer'), 'the persona instructions reach the prompt on the activation face')
+ report.equal(typeof spec0.signal?.aborted, 'boolean', 'the activation receives the abort signal')
+ report.equal(spec0.delivery, 'caller', 'caller delivery keeps the answer out of the parent conversation')
+ report.ok(/^划词追问：/.test(spec0.label), 'the activation carries the side-answer label')
+@@ -368,16 +375,16 @@ const noPresetCap = await boot({
+ const noPresetAsk = await callRoute(noPresetCap.harness, '/ask', {
+   body: { id: 'ask-nopreset', question: 'q', selection: 'text' },
+ })
++// 3.1.0: `toolFilter` on the activation face is a capability the start path
++// cannot honour. It used to be reported as `applied` while no filter travelled,
++// so a read-only request ran with the parent's whole tool set. The honest
++// answer is a refusal (fail closed), not a silently unrestricted child.
+ report.equal(
+-  Object.hasOwn(noPresetCap.engine.starts[0].request, 'agentPreset'),
+-  false,
+-  'a provider without the agentPreset capability gets no preset field',
+-)
+-report.equal(
+-  noPresetAsk.events()[0].data.toolFilter,
+-  'applied',
+-  'without a preset the read-only filter is reported as applied',
++  noPresetAsk.events().at(-1).data.code,
++  'readonly-unavailable',
++  'a toolFilter the activation face cannot carry is not counted as a guard',
+ )
++report.equal(noPresetCap.engine.starts.length, 0, 'the uncarriable filter starts no child')
+ 
+ // ────────────────────────────────────────────────────────────────────────────
+ // 3. truncation of an over-long selection
+@@ -1746,6 +1753,37 @@ report.ok(
+ process.env.DSH_PROFILE = '../../etc'
+ report.equal(configFilePath(), join(HOME, 'sidecard-ask', 'config.json'), 'an unsafe profile name is not a path')
+ delete process.env.DSH_PROFILE
++// 3.1.0 (architecture review A5): the profile used to live in MODULE scope, so
++// the second activation overwrote the first one's name and both hosts then
++// read/wrote the same file. Boot two hosts, save through the FIRST, and prove
++// the write landed in the first host's file.
++{
++  const desktopHost = await boot({ services: { profileContext: { name: 'desktop' } } })
++  const webHost = await boot({ services: { profileContext: { name: 'web' } } })
++  const webFile = join(HOME, 'sidecard-ask', 'config.web.json')
++  const desktopFile = join(HOME, 'sidecard-ask', 'config.desktop.json')
++  const webBefore = readFileSync(webFile, 'utf8')
++  const save = await callRoute(desktopHost.harness, '/config', { body: { maxChars: 1357 } })
++  report.equal(save.status, 200, 'the first host saves after a second activation booted')
++  report.equal(
++    JSON.parse(readFileSync(desktopFile, 'utf8')).maxChars,
++    1357,
++    'the save lands in the FIRST host\'s profile file, not the later activation\'s',
++  )
++  report.equal(readFileSync(webFile, 'utf8'), webBefore, 'the later activation\'s file is untouched')
++  const desktopState = (await callRoute(desktopHost.harness, '/state', { method: 'GET' })).json()
++  report.equal(
++    desktopState.value.provenance.persistedPath,
++    '<DSH_HOME>/sidecard-ask/config.desktop.json',
++    'the first host keeps reporting its own profile path',
++  )
++  const webState = (await callRoute(webHost.harness, '/state', { method: 'GET' })).json()
++  report.equal(
++    webState.value.provenance.persistedPath,
++    '<DSH_HOME>/sidecard-ask/config.web.json',
++    'the second host reports its own profile path',
++  )
++}
+ if (INHERITED_PROFILE !== undefined) process.env.DSH_PROFILE = INHERITED_PROFILE
+ 
+ console.log('\n2.1.9 hardening')
