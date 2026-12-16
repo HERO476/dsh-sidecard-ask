@@ -162,7 +162,7 @@ window.__ModuleLoader__.load({
      * the Host and the module's `api.version` both read it, so a report can
      * never claim a generation the browser is not actually running.
      */
-const CLIENT_VERSION = '3.0.5'
+const CLIENT_VERSION = '3.0.6'
 
     /**
      * Tab kind served by the DSH native right rail (also its implementation id).
@@ -873,7 +873,7 @@ const CLIENT_VERSION = '3.0.5'
         closeThisTab: '关闭此页',
         cardDelete: '删除这条追问对话',
         cardDeleteTitle: '删除这条追问对话？',
-        cardDeleteBody: '会同时从浮层和追问历史里移除，且不可撤销。',
+        cardDeleteBody: '会同时从侧边栏卡片和追问历史里移除，且不可撤销。',
         cardDeleteRounds: '含 {n} 轮追问',
         cardDeleteConfirm: '删除',
         cardDeleted: '已删除这条追问对话',
@@ -936,7 +936,7 @@ const CLIENT_VERSION = '3.0.5'
         surfaceNative: '右侧栏卡片',
         surfaceBetter: '侧边卡片插件',
         surfaceFellBack: '请求的侧边面不可用，已回退到{name}',
-        surfaceUnproven: '目标承载面未真正渲染该卡片，已改发主对话',
+        surfaceUnproven: '目标承载面没有渲染这张卡片，可在设置 → 历史追问卡片中恢复',
         versionMismatch: '插件已更新到 {host}，当前页面仍是 {client}：请刷新页面再保存设置',
         settingsTitle: '划词追问',
         problemsTitle: '配置告警（{n}）',
@@ -948,7 +948,7 @@ const CLIENT_VERSION = '3.0.5'
         setTriggerBoth: '按钮 + 快捷键',
         setCarrier: '默认作答位置',
         setSurface: '侧边卡片承载面',
-        setSurfaceAuto: '自动选择（插件 → 内置卡片）',
+        setSurfaceAuto: '自动选择（侧边卡片插件 → 右侧栏）',
         surfaceNativeForce: '右侧栏卡片（强制，不参与自动）',
         setMaxChars: '最大字符数',
         setMaxCharsHint: '超过部分截断并在提问中标注',
@@ -962,13 +962,13 @@ const CLIENT_VERSION = '3.0.5'
         setMinChars: '最小触发字符数',
         setConcurrency: '并发作答上限',
         setSideTools: '侧边作答工具权限',
-        setSideToolsReadonly: '只读（需宿主支持，0.2.x 无效）',
+        setSideToolsReadonly: '只读（需宿主支持或填写 preset）',
         setSideToolsInherit: '继承当前会话',
-        setSideToolsHint: '只读需要宿主提供载体：要么下面填了 preset，要么宿主真的认工具白名单。0.2.2-alpha.3 两者都没有，所以选“只读”时会直接拒绝作答（不会继承、也没有任何兜底探针）；默认的“继承”就是子代理拿到当前会话的全部工具。要真正收窄，请填写下面的 preset。',
+        setSideToolsHint: '只读需要宿主提供载体：要么下面填了 preset，要么宿主提供工具白名单。两者都没有时，选“只读”会直接拒绝作答（不会继承，也没有任何兜底探针）；默认的“继承”就是子代理拿到当前会话的全部工具。要收窄工具权限，请填写下面的 preset。',
         setReadonlyBlocked: '⚠ 这台宿主当前没有任何只读载体：保持“只读”会让每一次追问都被拒绝。请改为“继承父代理”，或在下面填写一个 host 认得的 preset。',
         setSideAgentPreset: '只读 preset（可选）',
         setSideAgentPresetPlaceholder: '留空则不启用',
-        setSideAgentPresetHint: '子代理以该 agent preset 启动，工具集由 preset 决定（0.2.2 上唯一可靠的收窄通道）；留空且宿主不提供只读载体时，只读模式会直接拒绝作答，而不是退回任何"探针"',
+        setSideAgentPresetHint: '子代理以该 agent preset 启动，工具集由 preset 决定（目前可靠的收窄通道）；留空且宿主不提供只读载体时，只读模式会直接拒绝作答，而不是退回任何"探针"',
         setSideTimeout: '侧边作答超时（毫秒）',
         setSideTimeoutHint: '超过该时间未完成即停止作答',
         setSideProvider: '子代理 provider',
@@ -1057,9 +1057,9 @@ const CLIENT_VERSION = '3.0.5'
         setFollowUps: '答案末尾给出建议追问',
         setFollowUpsHint: '开启后模型会用 <followups> 块在答案末尾给出 2–3 个可点的下一步问题，点一下即追问（不额外发请求）',
         setHistoryMax: '历史卡片保存数量',
-        setHistoryMaxHint: '0 = 不保存；上限 50 张，单卡文本最多 64K。历史按页面地址（origin）存储：桌面外壳 dsh-app:// 与浏览器 http://127.0.0.1:<端口> 是两份独立的存储，互不共享',
+        setHistoryMaxHint: '0 = 不保存；上限 50 张，单卡文本最多 64K。历史按页面地址（origin）存储：协议、主机或端口不同的页面各存一份、互不共享（例如桌面端与网页端、不同端口的两个实例）',
         historyTitle: '历史追问卡片',
-        historyDesc: '已完成的侧边卡片保存在本浏览器中，可搜索、恢复到浮层或删除；清空浏览器数据会一并删除。',
+        historyDesc: '已完成的侧边卡片保存在本浏览器中，可搜索、恢复到右侧栏或删除；清空浏览器数据会一并删除。',
         historySearch: '搜索问题或答案…',
         historyEmpty: '还没有历史卡片',
         historyRestore: '恢复',
@@ -1068,7 +1068,7 @@ const CLIENT_VERSION = '3.0.5'
         historyClearTitle: '清空全部历史',
         historyClearConfirm: '确定清空全部历史卡片吗？此操作不可撤销。',
         historyClearDone: '历史已清空',
-        historyRestored: '已恢复到浮层',
+        historyRestored: '已恢复到右侧栏',
         historyCount: '{n} 条',
         historyDeleted: '已删除',
         cardKeysHint: '键盘：R 重试 · C 复制 · Esc 取消聚焦',
@@ -1164,7 +1164,7 @@ const CLIENT_VERSION = '3.0.5'
         closeThisTab: 'Close this tab',
         cardDelete: 'Delete this follow-up conversation',
         cardDeleteTitle: 'Delete this follow-up conversation?',
-        cardDeleteBody: 'It will be removed from both the floating layer and the follow-up history. This cannot be undone.',
+        cardDeleteBody: 'It will be removed from both the side rail and the follow-up history. This cannot be undone.',
         cardDeleteRounds: 'Includes {n} follow-up turn(s)',
         cardDeleteConfirm: 'Delete',
         cardDeleted: 'Deleted this follow-up conversation',
@@ -1222,7 +1222,7 @@ const CLIENT_VERSION = '3.0.5'
         surfaceNative: 'Right rail',
         surfaceBetter: 'Sidebar plugin',
         surfaceFellBack: 'The requested surface is unavailable; fell back to {name}',
-        surfaceUnproven: 'The target surface never rendered the card; sent to the main conversation instead',
+        surfaceUnproven: 'The target surface never rendered the card; restore it from Settings → Follow-up card history',
         versionMismatch: 'The plugin is now {host} but this page is still {client}: refresh before saving settings',
         settingsTitle: 'Selection Ask',
         problemsTitle: 'Config warnings ({n})',
@@ -1234,7 +1234,7 @@ const CLIENT_VERSION = '3.0.5'
         setTriggerBoth: 'Button + shortcut',
         setCarrier: 'Default answer carrier',
         setSurface: 'Side-card surface',
-        setSurfaceAuto: 'Automatic (plugin, then built-in)',
+        setSurfaceAuto: 'Automatic (sidebar plugin → right rail)',
         surfaceNativeForce: 'Right rail (forced, excluded from automatic)',
         setMaxChars: 'Max characters',
         setMaxCharsHint: 'Longer selections are truncated and marked in the question',
@@ -1248,13 +1248,13 @@ const CLIENT_VERSION = '3.0.5'
         setMinChars: 'Minimum selection length',
         setConcurrency: 'Max concurrent answers',
         setSideTools: 'Side answerer tool access',
-        setSideToolsReadonly: 'Read-only (needs host support; no-op on 0.2.x)',
+        setSideToolsReadonly: 'Read-only (needs host support or a preset)',
         setSideToolsInherit: 'Inherit from the session',
-        setSideToolsHint: 'Read-only needs a carrier: either the preset below, or a host that really honours a tool allow-list. 0.2.2-alpha.3 offers neither, so choosing read-only REFUSES the run (it never inherits, and there is no fallback probe). The default, inherit, is exactly what the child would get anyway. To really narrow it, set the preset below.',
+        setSideToolsHint: 'Read-only needs a carrier: either the preset below, or a host that provides a tool allow-list. When neither exists, choosing read-only REFUSES the run (it never inherits, and there is no fallback probe). The default, inherit, lets the subagent use every tool of the current session. To narrow it, set the preset below.',
         setReadonlyBlocked: '⚠ This host exposes no read-only carrier right now: keeping "read-only" refuses every run. Switch to "inherit", or set a preset this host honours below.',
         setSideAgentPreset: 'Read-only preset (optional)',
         setSideAgentPresetPlaceholder: 'Leave empty to disable',
-        setSideAgentPresetHint: 'Starts the subagent with this agent preset, so the preset decides the tool set — the only reliable narrowing channel on 0.2.2; when it is empty and the host offers no read-only carrier, read-only mode refuses the run instead of falling back to any "probe"',
+        setSideAgentPresetHint: 'Starts the subagent with this agent preset, so the preset decides the tool set — currently the reliable narrowing channel; when it is empty and the host offers no read-only carrier, read-only mode refuses the run instead of falling back to any "probe"',
         setSideTimeout: 'Side answer timeout (ms)',
         setSideTimeoutHint: 'The answer stops once this time is exceeded',
         setSideProvider: 'Subagent provider',
@@ -1343,9 +1343,9 @@ const CLIENT_VERSION = '3.0.5'
         setFollowUps: 'Suggest follow-ups at the end',
         setFollowUpsHint: 'The model ends each answer with a <followups> block of 2–3 next questions, rendered as clickable chips (no extra request)',
         setHistoryMax: 'Saved history cards',
-        setHistoryMaxHint: '0 = do not save; up to 50 cards, at most 64K text each. History is stored per page origin: the desktop shell (dsh-app://) and a browser (http://127.0.0.1:<port>) keep two independent stores',
+        setHistoryMaxHint: '0 = do not save; up to 50 cards, at most 64K text each. History is stored per page origin: pages differing in scheme, host or port keep independent stores (e.g. the desktop app and a browser, or two instances on different ports)',
         historyTitle: 'History cards',
-        historyDesc: 'Finished side cards are kept in this browser; search, restore to the floating layer, or delete them. Clearing browser data removes them too.',
+        historyDesc: 'Finished side cards are kept in this browser; search, restore to the right rail, or delete them. Clearing browser data removes them too.',
         historySearch: 'Search questions or answers…',
         historyEmpty: 'No history cards yet',
         historyRestore: 'Restore',
@@ -1354,7 +1354,7 @@ const CLIENT_VERSION = '3.0.5'
         historyClearTitle: 'Clear all history',
         historyClearConfirm: 'Clear every history card? This cannot be undone.',
         historyClearDone: 'History cleared',
-        historyRestored: 'Restored to the floating layer',
+        historyRestored: 'Restored to the right rail',
         historyCount: '{n} cards',
         historyDeleted: 'Deleted',
         cardKeysHint: 'Keys: R retry · C copy · Esc unfocus',
@@ -3123,12 +3123,44 @@ const CLIENT_VERSION = '3.0.5'
     const everMountedCards = new Set()
 
     /**
+     * Whether a session seat is actually on screen right now.
+     *
+     * DSH 0.3.0-rc.3's native right rail answers `openTab()` outside a session
+     * view (plugin manager, settings, …) with
+     * `Error: sidebarRight: no session surface is mounted`, even though the
+     * `sidebarRight` service itself is registered. `sidebarRight.mounted` is
+     * the host's own observation of which session seat is drawn — the same
+     * one better-sidebar 0.28+ watches before queueing a native tab. An
+     * `undefined`/empty snapshot means no seat is drawn.
+     *
+     * @returns {boolean|null} true/false when the host exposes the mount
+     *   observation; `null` when it does not (older hosts: do not gate).
+     */
+    function mountedSessionSeat() {
+      try {
+        // `controller` is the `sidebarRight` service captured by the native
+        // adapter's ctx.inject; it is the same object ctx.get() returns.
+        const mounted = surfaces.native !== null ? surfaces.native.controller?.mounted : undefined
+        if (mounted === undefined || mounted === null) return null
+        if (typeof mounted.getSnapshot !== 'function') return null
+        const id = mounted.getSnapshot()
+        return typeof id === 'string' && id !== ''
+      } catch { return null }
+    }
+
+    /**
      * Pick the right rail that will host a new card.
      *
      * There is no floating layer to fall back on (flow was removed), so this
      * never invents a home: with no rail installed it returns
      * `{ adapter: null, fellBack: true }` and the caller sends the ask to the
-     * main conversation instead of creating a card nothing can paint.
+     * main conversation instead of creating a card nothing can paint. A rail
+     * that exists as a service but has no session seat mounted on this page is
+     * treated the same way (3.0.6): opening a card on it throws
+     * `no session surface is mounted`, which used to lose an answer that the
+     * model had already produced. `sidebarRight.mounted` is only consulted
+     * when the host publishes it; older hosts without the observation keep
+     * the previous adapter-choice behaviour.
      * @param {string} wanted - `auto` | adapter kind.
      * @returns {{adapter: object|null, fellBack: boolean}}
      */
@@ -3140,9 +3172,12 @@ const CLIENT_VERSION = '3.0.5'
       // built-in rail stays reachable, but only by an explicit choice.
       const autoOrder = [surfaces.better, surfaces.native]
       const all = [surfaces.native, surfaces.better]
+      const seat = mountedSessionSeat()
+      const hostable = adapter => adapter !== null && adapter !== undefined
+        && adapter.available() && seat !== false
       if (wanted === 'auto' || wanted === undefined) {
         for (const adapter of autoOrder) {
-          if (adapter !== null && adapter !== undefined && adapter.available()) {
+          if (hostable(adapter)) {
             return { adapter, fellBack: false }
           }
         }
@@ -3150,7 +3185,7 @@ const CLIENT_VERSION = '3.0.5'
       }
       const match = all.find(adapter => adapter.kind === wanted || adapter === surfaces[wanted])
       if (match === undefined) return { adapter: null, fellBack: true }
-      if (!match.available()) return { adapter: null, fellBack: true }
+      if (!hostable(match)) return { adapter: null, fellBack: true }
       return { adapter: match, fellBack: false }
     }
 
@@ -7198,22 +7233,10 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
               actionId: payload?.actionId ?? null,
             }
             const picked = pickSurface(config.sideSurface)
-            // There is no floating layer any more, so a side ask has exactly two
-            // homes: a right rail, or — when no rail is installed — the main
-            // conversation. The second is a real fallback, not a licence to
-            // create a card no surface would ever paint.
-            if (payload.carrier === 'main' || picked.adapter === null) {
-              const redirected = payload.carrier !== 'main'
-              card.carrier = 'main'
-              card.surface = null
-              // 3.0.3 (architecture review A7): `open: true` on a card with no
-              // surface left a LIVE entry that no renderer could ever paint — it
-              // still counted toward the unread badge and every `cards` traverse.
-              // The record is kept (durable history, retry, the diagnostics page
-              // all read it), but it is never "open": there is nowhere to open it.
-              card.open = false
-              pushCard(card)
-              if (redirected) toast(t('surfaceUnavailable'))
+            // The one delivery path to the main conversation: used when the
+            // caller chose main / no rail can host a card right now, and
+            // (3.0.6) when a picked rail refuses the open at the last moment.
+            const deliverToMain = async () => {
               try {
                 const result = await askInMainConversation({
                   ctx,
@@ -7234,7 +7257,26 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
                   status: 'error',
                   error: { code: error?.code ?? 'main-failed', message: String(error?.message ?? error), retryable: true },
                 })
+                if (error?.code === 'no-main-carrier') toast(t('noMainCarrier'))
               }
+            }
+            // There is no floating layer any more, so a side ask has exactly two
+            // homes: a right rail, or — when no rail is installed — the main
+            // conversation. The second is a real fallback, not a licence to
+            // create a card no surface would ever paint.
+            if (payload.carrier === 'main' || picked.adapter === null) {
+              const redirected = payload.carrier !== 'main'
+              card.carrier = 'main'
+              card.surface = null
+              // 3.0.3 (architecture review A7): `open: true` on a card with no
+              // surface left a LIVE entry that no renderer could ever paint — it
+              // still counted toward the unread badge and every `cards` traverse.
+              // The record is kept (durable history, retry, the diagnostics page
+              // all read it), but it is never "open": there is nowhere to open it.
+              card.open = false
+              pushCard(card)
+              if (redirected) toast(t('surfaceUnavailable'))
+              await deliverToMain()
               return
             }
             const { adapter, fellBack } = picked
@@ -7242,7 +7284,7 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
             pushCard(card, { surface: adapter.kind })
             if (fellBack) {
               store.set({ surfaceNote: t('surfaceFellBack', { name: adapter.label() }) })
-              toast(t('surfaceUnavailable'))
+              toast(t('surfaceFellBack', { name: adapter.label() }))
             }
             {
               let opened = false
@@ -7253,20 +7295,30 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
                 opened = false
               }
               if (!opened) {
-                // The rail refused the open and there is no floating layer left
-                // to carry the card, so report it instead of leaving an answer
-                // the user cannot reach.
+                // 3.0.6: the rail was hostable when picked but refused the
+                // open (e.g. the session surface unmounted in between). There
+                // is no floating layer to carry the card and runSideCard() has
+                // not started yet — no SSE stream to abort — so hand THIS ask
+                // to the documented main-conversation fallback instead of
+                // leaving an answer the user can never see while the model
+                // still runs and bills.
                 store.set({ surfaceNote: t('surfaceUnavailable') })
                 toast(t('surfaceUnavailable'))
                 scheduleReport(0)
+                patchCard(card.id, { carrier: 'main', surface: null, open: false })
+                card.carrier = 'main'
+                card.surface = null
+                card.open = false
+                await deliverToMain()
+                return
               } else {
                 // Render proof: an adapter that accepts the open but never
                 // mounts our body would leave an empty tab. Unless the card is
                 // mounted by then (CardHost cancels its own proof on mount),
-                // move it to the flow stack — the card's data lives in the
-                // store, so the running stream simply continues on the other
-                // surface. A proof that fires before a lazy host mounts is
-                // what the "moved to the flow stack" body below covers.
+                // there is no second surface to move it to any more (3.0.0
+                // removed the floating layer). The tab stays put — it is the
+                // card's only home — and the user is told where the card can
+                // be recovered from; see the timeout body below.
                 const proof = setTimeout(() => {
                   pendingProofs.delete(card.id)
                   // A card whose session is not the one on screen is queued by
@@ -7279,10 +7331,11 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
                   const live = store.state.cards.find(item => item.id === card.id)
                   if (live === undefined) return
                   if (renderedCardId === card.id) return
-                  // There is no floating layer to move an unproven card onto any
-                  // more, so the tab stays put and the user is told the surface
-                  // never painted. Closing it here would destroy the only home
-                  // this answer has left.
+                  // No floating layer and no second surface exist any more, so
+                  // the card stays on its tab and the message states only what
+                  // is true: the surface never painted, recover it from the
+                  // history manager. It must NOT claim the ask was moved to
+                  // the main conversation (it was not).
                   store.set({ surfaceNote: t('surfaceUnproven') })
                   toast(t('surfaceUnproven'))
                   scheduleReport(0)

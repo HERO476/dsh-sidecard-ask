@@ -1021,8 +1021,8 @@ npm deprecate "<旧包名>@*" "Renamed to <新包名> - <原因>"       # 旧名
    此外，本版一度新增过 `tools/balance-check.mjs` 与 `tools/i18n-check.mjs` 两个"替代检查"，
    **现已删除**：它们本身有错（前者把 8 个源文件全误报为残损，后者解析出 0 个词典键并误报上百条缺失），
    属于会撒谎的检查器——跑不了测试时应当标注"未验证"，而不是用一个错的检查器去证明没问题。
-3. **原生右侧栏承载面未在真实宿主上验证**：本机 profile 虽已启用 `@deepseek-ai/dsh-client-ui-sidebar-right`，但没有浏览器控件去确认 tab 是否真的渲染。
-   为此保留了一道**渲染证明**：适配器接受了打开请求后 600ms 内若没有观察到我们的卡片组件挂载，3.0.0 起不再把卡片搬到浮层（浮层已删除），而是保留 tab 并提示「承载面未就绪」——卡片数据在 store 里，流式内容不丢。
+3. **原生右侧栏承载面的渲染证明**：2026-12-17 已在隔离 `dsh web` 0.3.0-rc.3 + Chromium 上实测，原生右侧栏与 `dsh-better-sidebar@0.35.1` 两条路都能打开 tab 并渲染卡片（见 CHANGELOG 3.0.6）。
+   适配器接受打开请求后 600ms 内若没有观察到我们的卡片组件挂载，3.0.0 起不会把卡片搬到浮层（浮层已删除），而是保留 tab 并提示：目标承载面没有渲染这张卡片，可在设置 → 历史追问卡片中恢复（卡片数据在 store 与历史里，流式内容不丢）。
 4. **主对话承载的"发送"依赖客户端会话服务**：`ctx.sessions.using(...).prompt(...)` 在会话未被保留/不可用时降级为草稿写入，
    降级时会在卡片上明确显示，需要手动按 Enter。
 5. **宿主半代码更新必须重启 DSH**：本机实测 `set_plugin` 关开与 `remove_bundle` + `install_bundle` 都不会让已加载的模块重新读盘。
@@ -1053,9 +1053,10 @@ npm deprecate "<旧包名>@*" "Renamed to <新包名> - <原因>"       # 旧名
     `/state` 会得到 `401 unauthorized`。`/ping` 是唯一免鉴权的探活口，只回 `{version, at}`——
     不要往里加字段，它存在的理由是"能给监控用"，不是"能省登录"。
 13. **活动卡片上限 20（2.1.0）**：超过后最旧的**已完成**卡片自动隐藏（`open:false`，数据仍在，
-    历史里可恢复），正在流式的卡片永不隐藏。这不是删除，但会"少一张卡片在浮层里"。
-14. **冷启动回放预算 200 K 字符（2.1.0）**：最新一张必定展开，其余按累计字符预算展开；
-    超预算的旧卡片以折叠态回来，点开才解析。改 `historyMaxCards` 不改变这个预算。
+    历史里可恢复），正在流式的卡片永不隐藏。这不是删除，但会"少一张打开的卡片在右侧栏里"。
+14. **刷新后历史卡片不自动回到右侧栏（3.0.0 起）**：原生右侧栏 / better-sidebar 的 tab 不能随页面重载存活，浮层又已删除，
+    因此 `restorePersisted()` 回放的条目一律 `surface: null, open: false`——它们只回到设置页的「历史追问卡片」，需要重新显示时在历史里点「恢复」。
+    早期版本（2.1.0）的「冷启动回放预算」不再意味着卡片刷新后自动出现；改 `historyMaxCards` 只影响保留条数。
 15. **部署前缀不带尾斜杠时（2.1.0）**：`API` 基址会先按 `document.baseURI` 猜一次，若得到 404
     则回退到根绝对路径重试一次。这是唯一安全的判别方式（401/403 都不能用来改基址），
     代价是每次页面加载最多多一次 404 往返——正常部署下不会触发。
@@ -1068,27 +1069,27 @@ npm deprecate "<旧包名>@*" "Renamed to <新包名> - <原因>"       # 旧名
     `sessionId`；不带或带错一律按"没找到"返回 `cancelled: false`（不回 403，避免把别的会话的 run id
     是否存在当成探测面）。只有 run 本身不知道归属（老引擎、无会话）时才放行——所以"老客户端不带
     `sessionId` 也能取消"只在那种情况下成立，2.1.6 之前那句"向后兼容优先于收紧"已不再准确。
-19. **选中原文与答案明文落在 `localStorage`（2.3.0 明确写清）**：默认保留最近 `historyMaxCards`
+18. **只支持主文档选区（2.1.12 明确）**：`readSelection()` 只读 `window.getSelection()`，iframe 内的    选区不触发浮按钮。PDF/HTML 预览面板里选中文字就是这种情况——不是坏了，是边界。跨源 iframe
+    在浏览器里本来就不可能拿到选区，同源 iframe 也需要宿主提供 API。
+19. **profile 隔离在提供 `profileContext` 的宿主上生效（2.1.12 明确，2026-12-17 更新）**：桌面端 runtime 有该服务，
+    写 `config.<profile>.json`；0.3.0-rc.3 的网页端（`dsh web`）同样提供该服务，实测 `/state.provenance.profileSource` 为
+    `profile-context`、写入 `config.web.json`。更早的网页端（如 0.2.2-alpha.2 依赖树）既没有该服务、也不设 `DSH_PROFILE`，
+    因此回退为共用同一份 `config.json`。`/state.provenance.profileSource` 如实报
+    `profile-context` / `env` / `shared`，设置页不必猜"到底读的哪个文件"。
+20. **选中原文与答案明文落在 `localStorage`（2.3.0 明确写清）**：默认保留最近 `historyMaxCards`
     （10）张卡的**原文片段与完整答案**（单字段上限 64 K 字符），键是
     `dsh-sidecard-ask:cards:v3`。它只在本机、只在同一个 origin 内，但**同源的任何脚本
     （包括同页其它插件）都能 `localStorage.getItem` 读走**。想不留正文：把 `historyMaxCards`
     设为 `0`（不再写盘，已有历史保留到显式清空）。桌面端与网页端是两个 origin，各自一套存储。
-20. **写操作要带 `x-sidecard-ask: 1`（2.3.0 起）**：`/ask` `/cancel` `/config` `/reset`
+21. **写操作要带 `x-sidecard-ask: 1`（2.3.0 起）**：`/ask` `/cancel` `/config` `/reset`
     `/diagnose` `/feedback` 都要求这个请求头，缺了回 `403 missing-request-marker`。插件的页面
     客户端自动添加；用 curl / 脚本调接口时请显式带上。`/state` 是读，不需要。它的作用是挡
     「跨站表单/图片式请求」和「随手猜路径的本机页面」——同源脚本仍能设这个头，所以它不是授权
     边界，真正的门依旧是宿主会话认证。
-
-18. **只支持主文档选区（2.1.12 明确）**：`readSelection()` 只读 `window.getSelection()`，iframe 内的    选区不触发浮按钮。PDF/HTML 预览面板里选中文字就是这种情况——不是坏了，是边界。跨源 iframe
-    在浏览器里本来就不可能拿到选区，同源 iframe 也需要宿主提供 API。
-19. **profile 隔离只在提供 `profileContext` 的宿主上生效（2.1.12 明确）**：桌面端 runtime 有该服务，
-    写 `config.<profile>.json`；网页端（0.2.2-alpha.2 依赖树）既没有该服务、也不设 `DSH_PROFILE`，
-    因此两端共用同一份 `config.json`。`/state.provenance.profileSource` 如实报
-    `profile-context` / `env` / `shared`，设置页不必猜"到底读的哪个文件"。
-20. **绑定地址只在存在鉴权闸门时才进信任集（2.1.12）**：绑到具体内网地址且 `connection` 服务缺席时，
+22. **绑定地址只在存在鉴权闸门时才进信任集（2.1.12）**：绑到具体内网地址且 `connection` 服务缺席时，
     只有回环可达（`/state.provenance.authGate` 报 `fence-only`）。闸门缺席时围栏是唯一控制，把
     内网绑定地址也信任进去等于把 API 交给同网段任何主机。
-21. **跨端历史各存各的（2.1.12 更正，2026-11-30 再更正）**：旧桌面外壳页面在 `dsh-app://app/`、
+23. **跨端历史各存各的（2.1.12 更正，2026-11-30 再更正）**：旧桌面外壳页面在 `dsh-app://app/`、
     网页端在 `http://127.0.0.1:<port>`，两个 origin ⇒ 两套 `localStorage`，`storage` 事件不跨端；
     只有同端多标签之间才同步。此前代码注释写成"桌面窗口 + 浏览器两个页面共享"，是错的。
     2026-11-28 起的桌面端主窗口改为加载 `http://127.0.0.1:<port>/`（与网页端同源），但两端端口不同时

@@ -1,5 +1,44 @@
 # Changelog
 
+## 3.0.6
+
+**主题：修复 3.0.5 × DSH 0.3.0-rc.3 实测报告（2026-12-17）的 2 个 P2 与 2 组 P3 文案/文档问题。无新依赖、不改宿主、不破坏旧线。**
+
+### P2 · 侧边追问丢答案（两端共用客户端逻辑；网页端实测复现）
+
+- **无会话承载面的页面（「插件」页、设置页等）划词追问不再把答案丢掉。** 旧路径：`pickSurface()` 只看服务是否注册（`surfaces.native.available()` 恒 true），选中原生右侧栏 → `controller.openTab()` 在 0.3.0-rc.3 抛 `Error: sidebarRight: no session surface is mounted` → `submit()` 只 toast「所选侧边承载面不可用」（约 1–2 秒消失），却照常 `void runSideCard(card.id)` 把 `/ask` 子代理跑完、模型调用照计费，卡片没有任何可见承载面；切回会话也不出现，只能去历史里恢复。
+  修复（两道防线）：
+  1. `pickSurface()` 增加 `mountedSessionSeat()` 闸门：宿主公开 `sidebarRight.mounted` 观测时，快照为空/非字符串即视为「当前页面没有会话承载面」，`auto`、显式 `native-rightbar`、`better-sidebar`（0.28+ 镜像同一原生 seat / 为未在屏会话排队）都不再选中；`sidebarRight` 缺该观测的旧宿主返回 `null`，行为与以前一致。选中不到任何承载面时走已有的主对话兜底：`carrier:'main'`、`surface:null`、`open:false`，发给 `sessions.using(...).prompt()`，**不发起 `/ask` SSE**。
+  2. `submit()` 里 `adapter.open(card)` 返回 false 或抛错时（选中后才卸载会话 surface 的竞态等），不再只 toast：此时 `runSideCard()` 尚未启动（无 SSE 可取消），把该卡改为主对话承载并真正调用 `askInMainConversation()` 投递（复用抽出的 `deliverToMain()`），最后提示「已发送到主对话」；若宿主连主对话通道也没有（`no-main-carrier`）会明确 toast。
+  `/state.client.native.available` 与 `better.available` 仍是能力级自报（服务是否注册），不随当前页面抖动；真正决定去哪里的门在 `pickSurface()`。
+
+- **渲染证明超时的文案与行为对齐**：`client.js:7282–7289` 的分支只置 `surfaceNote` + toast，从未把问题改发主对话（3.0.0 起也没有第二承载面可搬）。`surfaceUnproven` 改为如实说明：中文「目标承载面没有渲染这张卡片，可在设置 → 历史追问卡片中恢复」／英文对应改写；`fellBack` 分支的 toast 改为与 `surfaceNote` 相同的 `surfaceFellBack({name})`，不再两处提示不一致。卡片仍留在原 tab（是它唯一的家），数据不丢，流式继续。
+
+### P3 · 过时文案与文档
+
+- 3.0.0 已删除浮层，但历史管理器说明/toast、删除确认仍写「浮层 / floating layer」：
+  `historyDesc`、`historyRestored`（实测 toast →「已恢复到右侧栏」）、`cardDeleteBody` 全部改为「右侧栏 / 侧边栏卡片 / side rail」。
+- 设置页：`setSurfaceAuto` 从「自动选择（插件 → 内置卡片）」改为「自动选择（侧边卡片插件 → 右侧栏）」；`setSideToolsReadonly` 改为「只读（需宿主支持或填写 preset）」；`setSideToolsHint` / `setSideAgentPresetHint` 去掉「0.2.x 无效」「0.2.2-alpha.3 两者都没有」这类把某个旧版本当普遍规则的绝对化表述，保留「两者都没有时会拒绝作答、默认继承、用 preset 收窄」的真实语义。`setHistoryMaxHint` 的 origin 说明改为通用表述（不再写桌面外壳是 `dsh-app://`——2026-11-28 起桌面主窗口也走 `http://127.0.0.1:<port>`）。
+- 已重跑 `tools/gen-locale.mjs`：本次改动的键都不在 `locale/*.json` 发布的 54 键子集内，因此两份 JSON 不需改动、内容保持同步（`--check` 通过）。
+- `README.md` §十四：第 3 条更新为 2026-12-17 实测事实（原生右栏与 better-sidebar 0.35.1 均已出卡）并改述渲染证明的提示；第 13 条「浮层」→「右侧栏」；**第 14 条重写为「刷新后历史卡片不自动回到右侧栏（3.0.0 起）」**（`restorePersisted()` 回放条目一律 `surface:null, open:false`，只在设置 → 历史追问卡片里，需要时手动「恢复」；旧的冷启动回放预算不再意味着自动显示）；第 19 条更新 profile 隔离：0.3.0-rc.3 的网页端也有 `profileContext`，写 `config.web.json`（旧网页端才回退共享 `config.json`）；同时整理该节重复的编号（17 之后依次 18–23）。
+
+### 测试
+
+- `test/contract-test.mjs`：新增 3.0.6 用例，覆盖无 seat 时 auto/强制 native/better 都不被选中、无 seat 提交改发主对话且不调用 `openTab`/不发起 `/ask`、seat 恢复后重新可选；`openTab` 抛错时真实改发主对话、卡片 `carrier:'main'`/`surface:null`/`open:false`/`status:'done'`、无孤儿 `/ask`；以及 4 组双语文案不再含旧「浮层 / 改发主对话 / 0.2.x」表述、渲染证明超时 toast 等断言。原来断言 hint 必须含 `0.2.2` 的用例改为断言通用 preset 表述。
+- `npm test`：verify **94** / contract **1627** / smoke **479**，0 failed；`gen-locale --check` 通过（zh/en 各 54 键）。
+
+### 隔离实测（2026-12-17，独立 `DSH_HOME`，真 `dsh web` 0.3.0-rc.3 + Chromium；profile 同时装本地 3.0.6 与 `dsh-better-sidebar@0.35.1`）
+
+- 启动后 `/ping` → `version:"3.0.6"`；`/diag` → `endpoints:9`、`authGate:"host-gate"`、`authField:"kept"`、`hasProblems:false`。
+- **F1 复现场景**：在「插件」页（`/state.client`：`sessionKnown:false`，但 `native.available:true`、`better.available:true`、`better.version:"0.35.1"`）选「侧边卡片」→ 追问「请只回复：好」→ 实测 toast 依次 `所选侧边承载面不可用`（0.00 s）→ `已发送到主对话`（0.13 s）；**没有** `POST /sidecard-ask/api/ask`、**没有** console error、没有 `.dsa-card`/右侧 tab；切回会话后主对话出现「侧边卡片【来源：其它区域】请只回复：好」并完成回答「好」（模型 3 s，主对话用量增加），证明这次追问真正走了主对话且可读。
+- **正常路径回归**：会话页选中助手消息「收到测试」→ 追问「香蕉的英文是什么？只回答一个单词。」→ `POST /ask` 200 SSE → 右侧栏 tab「追问」激活、卡片标「侧边卡片插件」→ 9 s 完成 `banana`，console 错误 0。
+- **新文案实测**：设置 → 划词追问页读到「可搜索、恢复到右侧栏或删除」「自动选择（侧边卡片插件 → 右侧栏）」「只读（需宿主支持或填写 preset）」「只读需要宿主提供载体……preset」等新文案，`恢复到浮层 / 0.2.x 无效 / 0.2.2-alpha.3 / 内置卡片 / dsh-app://` 均未再出现；历史「恢复」toast 实测「已恢复到右侧栏」，卡片出现在右侧栏 tab「追问」。
+
+### 未验证 / 说明
+
+- **真实桌面 App 窗口内点击复测未做**：与 2026-12-17 报告相同，Windows 前台激活被拒、后台窗口点击不生效；真实桌面端仍在运行内存中的 **3.0.5 host 半**（`/ping` 仍报 3.0.5），按「禁止重启 DSH」未重启——工作区已链接到 desktop profile，下次重启 App 后加载 3.0.6；客户端静态文件若被重新请求会读到 3.0.6，host 半重启前两者版本不一致时保存设置会触发已有的 `versionMismatch` 提示，这是预期的「重启后生效」。
+- 仍属既有边界（本轮未改）：刷新后卡片需手动恢复（文档已改）；右键菜单、快捷键 Alt+Q、通知、导出、写回输入框、多标签同步不在本轮回归范围。
+
 ## 3.0.5
 
 **主题：DSH 0.3.0 代际放行。** 桌面端在 2026-12-12 升到 `@deepseek-ai/dsh-desktop@0.3.0-rc.1`（内置 `dsh` 同版本），而 3.0.4 的 `engines.dsh` 三条区间全部以 `<0.3.0-0` 封顶 —— 宿主不是降级运行，是**整包跳过**。

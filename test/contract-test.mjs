@@ -3818,12 +3818,24 @@ report.ok(
   'the read-only switch is not advertised as "recommended" while the host cannot honour it',
 )
 report.ok(
-  /0\.2\.2/.test(localeDict.zh.setSideToolsHint) && /0\.2\.2/.test(localeDict.en.setSideToolsHint),
-  'the tool-access hint names the host generation where the switch has no carrier',
+  !/0\.2\.x|0\.2\.2-alpha\.3/.test(localeDict.zh.setSideToolsHint + localeDict.en.setSideToolsHint)
+    && /preset/i.test(localeDict.zh.setSideToolsHint) && /preset/i.test(localeDict.en.setSideToolsHint),
+  'the tool-access hint describes the carrier generically (preset) instead of claiming one old host generation is the rule',
 )
 report.ok(
   /拒绝|refuses/i.test(localeDict.zh.setSideToolsHint + localeDict.en.setSideToolsHint),
   'the hint promises a refusal, not an inheritance fallback',
+)
+report.ok(
+  !/浮层|floating layer/i.test(
+    [localeDict.zh.historyDesc, localeDict.en.historyDesc, localeDict.zh.historyRestored,
+      localeDict.en.historyRestored, localeDict.zh.cardDeleteBody, localeDict.en.cardDeleteBody].join(' ')),
+  'history and delete copy no longer promise a floating layer that 3.0.0 removed',
+)
+report.ok(
+  !/主对话|main conversation/i.test(localeDict.zh.surfaceUnproven + ' ' + localeDict.en.surfaceUnproven)
+    && /历史|history/i.test(localeDict.zh.surfaceUnproven + ' ' + localeDict.en.surfaceUnproven),
+  'the unproven-surface copy states the truth (recover from history), not a main-chat redirect that never happened',
 )
 
 console.log('\nbetter-sidebar surface lifecycle')
@@ -4053,6 +4065,11 @@ report.equal(
   closeCallsBeforeLateMount,
   "an unproven mount no longer closes the tab: it is the card's only home",
 )
+report.equal(
+  proofClient.module.api.snapshot().toast,
+  pure.dict.zh.surfaceUnproven,
+  'a render-proof timeout tells the user to recover from history (3.0.6 truthful copy)',
+)
 
 // The popover badge counts what a reader would count: two emoji are two
 // characters, not four UTF-16 units.
@@ -4069,6 +4086,132 @@ report.ok(
   textOf(popoverTree).includes('2 字'),
   'the popover badge counts code points (2 emoji read as 2 characters)',
 )
+
+console.log('\n3.0.6: no session seat and late open refusal fall back to the main conversation')
+// F1 (2026-12-17 live report): on a page without a mounted session surface
+// (plugin manager, settings, …) DSH 0.3.0-rc.3's native rail throws
+// `sidebarRight: no session surface is mounted` from openTab(). The old code
+// picked that rail anyway, showed a 1–2 s toast and let /ask finish in the
+// background where nobody could see the answer. The rail must not be picked
+// without a seat on screen, and a rail that refuses the open must hand the ask
+// to the existing main-conversation fallback.
+{
+  let seat = undefined
+  const railOpens = []
+  const prompts = []
+  const urls = []
+  const trackFetch = (url, init = {}) => { urls.push(String(url)); return hostFetch(url, init) }
+  const seatCtx = makeClientCtx({
+    services: {
+      sessions: {
+        using: async (_id, _options, operation) => operation({
+          binding: { session: { prompt: async (parts, mode) => { prompts.push({ parts, mode }); return { ok: true } } } },
+        }),
+      },
+      sidebarRightTabs: { register: () => () => {} },
+      sidebarRight: {
+        openTab: (...args) => { railOpens.push(args) },
+        mounted: { getSnapshot: () => seat, subscribe: () => () => {} },
+        openTabs: { getSnapshot: () => [] },
+      },
+      betterSidebar: betterSidebarService(),
+    },
+  })
+  const seatClient = loadClientModule({ fetchImpl: trackFetch, language: 'zh-CN' })
+  seatClient.module.apply(seatCtx.ctx)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const seatPure = seatClient.module.api.pure
+  report.equal(seatPure.pickSurface('auto').adapter, null, 'no seat drawn: auto picks no rail even though both rail services exist')
+  report.equal(seatPure.pickSurface('auto').fellBack, true, 'no seat drawn: the refusal is reported as a fallback')
+  report.equal(seatPure.pickSurface('native-rightbar').adapter, null, 'no seat drawn: an explicitly forced native rail is not hostable either')
+  report.equal(seatPure.pickSurface('better-sidebar').adapter, null, 'no seat drawn: better-sidebar (which queues for the native seat) is not picked')
+  const seatActions = seatCtx.find('shell.overlay', pure.IDS.overlay).component().props.actions
+  await seatActions.submit(
+    {
+      text: '插件页上的选中文本',
+      rect: { left: 5, top: 5, right: 200, bottom: 25, width: 195, height: 20 },
+      zone: 'other',
+      cross: false,
+      slotPath: ['plugin.page'],
+      kind: 'text',
+    },
+    { question: '没有会话承载面时去哪里？', carrier: 'side' },
+  )
+  const seatSnapshot = seatClient.module.api.snapshot()
+  report.equal(railOpens.length, 0, 'the hostless rail is never asked to open a tab')
+  report.equal(prompts.length, 1, 'the ask is delivered to the main conversation instead')
+  report.ok(
+    prompts[0]?.parts?.map(part => part.text).join(' ').includes('没有会话承载面时去哪里？'),
+    'the main-conversation prompt carries the user question',
+  )
+  report.equal(seatSnapshot.cards[0]?.carrier, 'main', 'the redirected ask is recorded as a main-carrier card')
+  report.equal(seatSnapshot.cards[0]?.surface, null, 'the redirected card claims no side surface')
+  report.equal(seatSnapshot.cards[0]?.open, false, 'the redirected card is not left open on a surface that does not exist')
+  report.equal(seatSnapshot.cards[0]?.status, 'done', 'the redirected ask reaches a terminal status')
+  report.equal(seatSnapshot.toast, pure.dict.zh.mainSent, 'the user is told the ask went to the main conversation')
+  report.ok(!urls.some(url => /\/ask(\?|$)/.test(url)), 'no side-card SSE run is started for the redirected ask')
+  seat = 'session-alpha'
+  report.equal(seatPure.pickSurface('native-rightbar').adapter?.kind, 'native-rightbar', 'once a seat is drawn again the explicit native rail becomes hostable')
+  report.equal(seatPure.pickSurface('auto').adapter?.kind, 'better-sidebar', 'once a seat is drawn again auto prefers the side-card plugin')
+}
+{
+  // The seat existed when pickSurface ran, but the rail refused the open at
+  // the last moment. That race must also fall back instead of losing the ask.
+  let promptCalls = 0
+  const railOpens = []
+  const prompts = []
+  const urls = []
+  const raceCtx = makeClientCtx({
+    services: {
+      sessions: {
+        using: async (_id, _options, operation) => operation({
+          binding: { session: { prompt: async (parts, mode) => { promptCalls++; prompts.push({ parts, mode }); return { ok: true } } } },
+        }),
+      },
+      sidebarRightTabs: { register: () => () => {} },
+      sidebarRight: {
+        openTab: (...args) => {
+          railOpens.push(args)
+          throw new Error('sidebarRight: no session surface is mounted')
+        },
+        mounted: { getSnapshot: () => 'session-alpha', subscribe: () => () => {} },
+        openTabs: { getSnapshot: () => [] },
+      },
+    },
+  })
+  const raceClient = loadClientModule({
+    fetchImpl: (url, init = {}) => { urls.push(String(url)); return hostFetch(url, init) },
+    language: 'zh-CN',
+  })
+  raceClient.module.apply(raceCtx.ctx)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const racePure = raceClient.module.api.pure
+  const raceActions = raceCtx.find('shell.overlay', pure.IDS.overlay).component().props.actions
+  await raceActions.submit(
+    {
+      text: '开栏前一瞬间选区文本',
+      rect: { left: 5, top: 45, right: 200, bottom: 65, width: 195, height: 20 },
+      zone: 'task',
+      cross: false,
+      slotPath: ['sidebar.right.pane.tab'],
+      kind: 'text',
+    },
+    { question: '开栏被拒绝后怎么办？', carrier: 'side' },
+  )
+  const raceSnapshot = raceClient.module.api.snapshot()
+  report.equal(railOpens.length, 1, 'the picked rail was tried first')
+  report.equal(promptCalls, 1, 'a rail that refuses the open falls back to the main conversation')
+  report.ok(
+    prompts[0]?.parts?.map(part => part.text).join(' ').includes('开栏被拒绝后怎么办？'),
+    'the fallback prompt carries the question even after the rail refusal',
+  )
+  report.equal(raceSnapshot.cards[0]?.carrier, 'main', 'the refused-open ask is re-homed to the main carrier')
+  report.equal(raceSnapshot.cards[0]?.surface, null, 'the refused card no longer names a surface that rejected it')
+  report.equal(raceSnapshot.cards[0]?.open, false, 'the refused card is not left open')
+  report.equal(raceSnapshot.cards[0]?.status, 'done', 'the refused-open ask finishes in the main conversation')
+  report.equal(raceSnapshot.toast, racePure.dict.zh.mainSent, 'the user is told where the answer went')
+  report.ok(!urls.some(url => /\/ask(\?|$)/.test(url)), 'no orphan side-card run is started after the refusal')
+}
 
 console.log('\ndispose symmetry')
 // D15: ctx.inject's reverse-registration used to be dropped on the floor —
@@ -5195,4 +5338,3 @@ console.log('\n2.1.9 side-card adaptation')
 }
 
 report.summary()
-
