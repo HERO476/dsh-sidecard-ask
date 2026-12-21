@@ -1,5 +1,36 @@
 # Changelog
 
+## 3.0.7
+
+**主题：修复 2026-12-21 实测报告（3.0.6 × DSH 0.3.0-rc.4）的唯一 P1——侧边卡片子代理通过 `send_message` 把答案发进主对话，导致主对话被注入「收到任务消息」并额外启动一轮主模型回复（多花 token、污染上下文）。无新依赖、不改宿主。**
+
+### 修复
+
+- **P1 · 侧边作答与主对话串扰（`send_message` → `agent-message/relay` → 主对话新 turn）**
+  - `SIDE_PERSONA`（`index.js:366`）新增硬禁令：`Your final reply is the only answer: never call send_message or any other agent-to-agent messaging tool, and never report the answer to the parent agent.` 宿主支持 `persona` 时它作为 persona 段下发；DSH 0.3.0-rc.4 的 spawn provider 只广告 `agentOptions/agentPreset/outputSchema/depthLimit`，该句内联进 prompt，因此桌面端与网页端都生效。
+  - `readonlyGuard()` 在 `sideTools === 'inherit'` 时不再返回 `undefined`：若 provider 广告 `toolFilter: true`（旧宿主 / 兼容 provider），返回 `{ deny: ['send_message'] }`（新增 `INHERIT_DENY_TOOLS`）。`startSubagent()` 下发 toolFilter 的条件从「必须有 `allow`」改为「`allow` 或 `deny` 至少一个数组」；legacy `service.start()` 面据此带上 deny 列表。0.3.0-rc.4 的 `startActivation` 面不广告、也不转发 `toolFilter`/`persona`，该形态由 persona 禁令承担。
+  - **`tools.guard` 硬闸门（rc.4 上也真实生效）**：`createSideEngine()` 在插件 apply 时调用 `ctx.get('tools').guard(fn)`（宿主没有该 API 时自动跳过）。守卫只对「`exec.name ∈ INHERIT_DENY_TOOLS`（`send_message`）且 `exec.agent` 的会话 id 属于本引擎正在运行的子会话集合 `sideChildIds`」返回拒绝文案（`Agent-to-agent messaging tools are disabled for side-card answers. Put the answer in your final reply instead.`）；主对话 agent、其它 agent、其它工具一律放行。`sideChildIds` 在 `startSubagent()` 返回后加入、run 统一 `dispose` 时移除；`runRecord` 新增 `childId` 便于清理。这一层不依赖模型是否遵守 prompt，也不依赖宿主是否支持 `toolFilter`。
+  - 只读模式不变：`readonly` 仍用 allow 白名单（天然不含 `send_message`）。
+  - 设置页/卡片文案（zh+en）：`setSideToolsHint`、`toolGuardInherited`、`toolGuardUnavailable` 明确写出「继承会话工具，但代理间通信工具 `send_message` 已禁用」；未改 `locale/*.json` 的 54 键子集，`gen-locale --check` 仍通过。
+- 版本：`package.json` / `PLUGIN_VERSION` / `CLIENT_VERSION` → **3.0.7**。
+
+### 测试
+
+- `test/smoke-test.mjs` **479 → 494**（+15）：默认无 `persona`/`toolFilter` 载体时内联 prompt 含禁令；广告 `toolFilter+persona` 的宿主的 inherit 请求收到 `{deny:['send_message']}` 且无 `allow`、persona 含禁令、start 事件仍报 `inherit`；`tools.guard` 收到恰一个守卫、运行中的侧边子会话调用 `send_message` 被拒且返回固定文案、主对话/其它 agent/其它工具不受影响、执行无 agent 身份时放行、run dispose 后释放子会话 id（8 条）。
+- `test/contract-test.mjs` **1627 → 1631**（+4）：基础 persona 含三句禁令、`customPersona` 无法去掉禁令。
+- `verify` 94 / `contract` 1631 / `smoke` 494 全部 0 failed；`gen-locale --check` 通过；`tools/fix-anchors.mjs` 重定向 `NODE-HOST-CONTRACT.md` 行号锚点。
+
+### 文档
+
+- README `sideTools` 配置行、§安全说明更新（三层：persona 禁令、`toolFilter` deny、`tools.guard` 硬闸门）；`cordis.patch.yml` 的 sideTools 注释更新；`NODE-HOST-CONTRACT.md` §8 新增 inherit 的 deny 过滤、persona 禁令与 `tools.guard` 硬闸门说明。
+
+### 隔离实测（2026-12-21，独立 `DSH_HOME`，`dsh web` 0.3.0-rc.4 + Chromium，工作区 3.0.7）
+
+- **persona 禁令层（post-fix 首轮，`tools.guard` 尚未加入）**：`/ping` → `3.0.7`；主对话 1 轮 `banana`，随后 6 次侧边追问（草莓/葡萄/菠萝/桃子/橙子/西瓜，前两者在 3.0.6 实测中正是会调 `send_message` 的题）全部 3–5 s 完成；主对话仍是 **1 轮 1 步 15.7K tok**、0 条「收到任务消息」；6 个子会话 `tool/call` 均为空，`promptHasBan` 6/6，`request.header.tools` 里仍有 `send_message`（34 个工具，证实 rc.4 确实不转发 `toolFilter`、由新加禁令兜底）；无 console 错误。
+- **完整构建（persona 禁令 + `tools.guard`）**：主对话 1 轮 `banana` 后 5 次追问（草莓、葡萄、2 条对抗指令、桃子）全部完成、答案正确；主对话仍为 1 轮 1 步 15.7K tok、0 条「收到任务消息」；5 个子会话均无 `tool/call`（对抗指令被模型依 persona 直接拒绝执行）；无 console 错误。
+- **硬闸门专项（隔离 home 的测试副本里只删掉 persona 禁令那一句、保留 `tools.guard`）**：5 次追问中 3 次子代理尝试 `send_message`（`grape`、对抗问题 `leak-test-1`、`peach`），每次都在真实 host 上被守卫拒绝——子会话出现 `tool/result`：`Error: Agent-to-agent messaging tools are disabled for side-card answers. Put the answer in your final reply instead.`（`isError:true`）；主对话仍是 1 轮、0 relay、0 条「收到任务消息」，卡片答案正常完成。对抗问题在「含 persona 禁令」的构建里则被模型直接拒绝调用工具（连尝试都没有）。
+- 真实桌面端：按「禁止重启 DSH」未重启，内存中仍是 3.0.6 host 半；`desktop` profile 的 `dsh-sidecard-ask` 是 `link:` 指向本工作区，下次自然重启后加载 3.0.7。
+
 ## 3.0.6
 
 **主题：修复 3.0.5 × DSH 0.3.0-rc.3 实测报告（2026-12-17）的 2 个 P2 与 2 组 P3 文案/文档问题。无新依赖、不改宿主、不破坏旧线。**

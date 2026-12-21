@@ -162,7 +162,7 @@ window.__ModuleLoader__.load({
      * the Host and the module's `api.version` both read it, so a report can
      * never claim a generation the browser is not actually running.
      */
-const CLIENT_VERSION = '3.0.6'
+const CLIENT_VERSION = '3.0.7'
 
     /**
      * Tab kind served by the DSH native right rail (also its implementation id).
@@ -964,7 +964,7 @@ const CLIENT_VERSION = '3.0.6'
         setSideTools: '侧边作答工具权限',
         setSideToolsReadonly: '只读（需宿主支持或填写 preset）',
         setSideToolsInherit: '继承当前会话',
-        setSideToolsHint: '只读需要宿主提供载体：要么下面填了 preset，要么宿主提供工具白名单。两者都没有时，选“只读”会直接拒绝作答（不会继承，也没有任何兜底探针）；默认的“继承”就是子代理拿到当前会话的全部工具。要收窄工具权限，请填写下面的 preset。',
+        setSideToolsHint: '只读需要宿主提供载体：要么下面填了 preset，要么宿主提供工具白名单。两者都没有时，选“只读”会直接拒绝作答（不会继承，也没有任何兜底探针）；默认的“继承”让子代理拿到当前会话的工具，但代理间通信工具 send_message 始终禁用，侧边答案不会发进主对话。要收窄工具权限，请填写下面的 preset。',
         setReadonlyBlocked: '⚠ 这台宿主当前没有任何只读载体：保持“只读”会让每一次追问都被拒绝。请改为“继承父代理”，或在下面填写一个 host 认得的 preset。',
         setSideAgentPreset: '只读 preset（可选）',
         setSideAgentPresetPlaceholder: '留空则不启用',
@@ -993,8 +993,8 @@ const CLIENT_VERSION = '3.0.6'
         diagFeatures: '项能力',
         diagNoTabMeta: '版本过旧：没有 tabMeta 能力，已跳过它改用其它承载面',
         diagNativeKind: 'kind',
-        toolGuardUnavailable: '该 provider 不支持工具白名单，本次作答继承了当前会话的全部工具（含写文件、执行命令）',
-        toolGuardInherited: '侧边作答继承当前会话的全部工具（含写文件、执行命令）；选区内容不可信时请改设为只读',
+        toolGuardUnavailable: '该 provider 不支持工具白名单，本次作答继承了当前会话的工具（代理间通信工具 send_message 已禁用；仍含写文件、执行命令）',
+        toolGuardInherited: '侧边作答继承当前会话的工具（代理间通信工具 send_message 已禁用；仍含写文件、执行命令）；选区内容不可信时请改设为只读',
         toolGuardPreset: '工具集由 preset「{name}」决定',
         diagUnreachable: '宿主接口不可达：{msg}',
         yes: '可用',
@@ -1250,7 +1250,7 @@ const CLIENT_VERSION = '3.0.6'
         setSideTools: 'Side answerer tool access',
         setSideToolsReadonly: 'Read-only (needs host support or a preset)',
         setSideToolsInherit: 'Inherit from the session',
-        setSideToolsHint: 'Read-only needs a carrier: either the preset below, or a host that provides a tool allow-list. When neither exists, choosing read-only REFUSES the run (it never inherits, and there is no fallback probe). The default, inherit, lets the subagent use every tool of the current session. To narrow it, set the preset below.',
+        setSideToolsHint: 'Read-only needs a carrier: either the preset below, or a host that provides a tool allow-list. When neither exists, choosing read-only REFUSES the run (it never inherits, and there is no fallback probe). The default, inherit, lets the subagent use the session tools, but the agent-to-agent messaging tool send_message is always blocked, so a side answer never leaks into the main conversation. To narrow the tool set further, set the preset below.',
         setReadonlyBlocked: '⚠ This host exposes no read-only carrier right now: keeping "read-only" refuses every run. Switch to "inherit", or set a preset this host honours below.',
         setSideAgentPreset: 'Read-only preset (optional)',
         setSideAgentPresetPlaceholder: 'Leave empty to disable',
@@ -1279,8 +1279,8 @@ const CLIENT_VERSION = '3.0.6'
         diagFeatures: 'capabilities',
         diagNoTabMeta: 'too old: no tabMeta capability, skipped in favour of another surface',
         diagNativeKind: 'kind',
-        toolGuardUnavailable: 'This provider supports no tool allow-list, so the answer inherited the session tools (including file writes and command execution)',
-        toolGuardInherited: 'The side answer inherits the session tools (including file writes and command execution); choose read-only when the selection is not trusted',
+        toolGuardUnavailable: 'This provider supports no tool allow-list, so the answer inherited the session tools (agent-to-agent messaging tools such as send_message are blocked; file writes and command execution remain)',
+        toolGuardInherited: 'The side answer inherits the session tools (agent-to-agent messaging tools such as send_message are blocked; file writes and command execution remain); choose read-only when the selection is not trusted',
         toolGuardPreset: 'Tool set fixed by the preset "{name}"',
         diagUnreachable: 'Host API unreachable: {msg}',
         yes: 'yes',

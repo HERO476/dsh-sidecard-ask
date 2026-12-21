@@ -141,7 +141,7 @@ plugin_manager(action="install_bundle", target="D:\\Users\\34332\\AI\\dsh-sideca
 | `showInUnclassified` | 布尔 | `true` | 无法归类的区域是否也触发 | 立即 |
 | `minChars` | 0–200 | `2` | 少于该字符数的选区不触发 | 立即 |
 | `maxConcurrentAsks` | 1–12 | `3` | 侧边卡片并发作答上限，超出返回 `busy`（可重试） | 立即 |
-| `sideTools` | `readonly` \| `inherit` | `inherit` | 侧边作答者的工具权限。**2.1.10 起代码默认 `inherit`，2.1.11 起 bundle 补丁也对齐**（2.1.10 的补丁仍写着 `readonly`，默认层覆盖代码默认层，所以在该宿主上追问一律被拒）：0.2.2-alpha.3 的 `SubagentCapabilities` 只有 `{agentOptions, agentPreset, outputSchema, depthLimit}`，既没有 `toolFilter` 也没有 `persona`，宿主不提供任何只读载体。选 `readonly` 时，只有「下一条 preset」或宿主真的认 `toolFilter` 才成立，否则**直接拒绝作答**（`readonly-unavailable`）——不会继承、也没有任何“探针拒写”兜底（2.1.9 及更早的 README 那句话是错的，已删除） | 下一次提问 |
+| `sideTools` | `readonly` \| `inherit` | `inherit` | 侧边作答者的工具权限。**2.1.10 起代码默认 `inherit`，2.1.11 起 bundle 补丁也对齐**（2.1.10 的补丁仍写着 `readonly`，默认层覆盖代码默认层，所以在该宿主上追问一律被拒）：0.2.2-alpha.3 的 `SubagentCapabilities` 只有 `{agentOptions, agentPreset, outputSchema, depthLimit}`，既没有 `toolFilter` 也没有 `persona`，宿主不提供任何只读载体。选 `readonly` 时，只有「下一条 preset」或宿主真的认 `toolFilter` 才成立，否则**直接拒绝作答**（`readonly-unavailable`）——不会继承、也没有任何“探针拒写”兜底（2.1.9 及更早的 README 那句话是错的，已删除）。**3.0.7 起** `inherit` 仍继承会话工具，但始终禁用代理间通信工具 `send_message`：三层防线——① persona/prompt 硬禁令（rc.4 上生效的那一层）；② 宿主广告 `toolFilter` 时下发 `{deny:['send_message']}`；③ 插件在宿主 `tools.guard` 注册硬闸门，只拦截本插件侧边子会话对 `send_message` 的调用（rc.4 上真实生效，主对话/其它 agent 不受影响）。侧边答案不会再被中继进主对话 | 下一次提问 |
 | `sideAgentPreset` | 字符串，≤120 字符 | `''` | **只读 preset**：子代理以该 agent preset 启动，工具集由 preset 决定——这是 0.2.2 上唯一可靠的收窄通道（`agentPreset` 能力位存在时生效）。留空 = 不启用；此时 `sideTools: readonly` 若没有宿主 `toolFilter` 载体就会拒绝作答 | 下一次提问 |
 | `sideTimeoutMs` | 5000–3600000 | `180000` | 单次侧边作答超时 | 下一次提问 |
 | `sideProvider` | 字符串 \| `auto` | `auto` | 指定子代理 provider（`auto` 优先 `spawn`） | 下一次提问 |
@@ -963,7 +963,7 @@ Host: ctx.subagents.start('spawn')
   ⇒ 在宿主没挂 `connection` 服务（围栏降级为 fence-only）的部署里，一个愿意写 `Origin` 的本机进程仍能通过第一层，
   之后**没有任何控制**。真正的门始终是宿主的 `connection.requestRejection()`（DSH 登录会话）。
   不要因为这条加固就降低对宿主门的依赖。
-- 侧边作答者默认**继承父代理的工具**（`sideTools: inherit`）。改成只读（`readonly`）时，插件不会假装只读：
+- 侧边作答者默认**继承父代理的工具**（`sideTools: inherit`），但**代理间通信工具 `send_message` 始终禁用**（3.0.7）：子代理调用它会把答案送进父 agent 的收件箱（`agent-message/relay`），让主对话多跑一轮模型。三道闸门：persona/prompt 里的硬禁令；宿主广告 `toolFilter` 时的 `{deny:['send_message']}`；以及在宿主 `tools.guard` 上注册的单调守卫（只拒绝本插件正在运行的侧边子会话调用 `send_message`，DSH 0.3.0-rc.4 实测生效）。改成只读（`readonly`）时，插件不会假装只读：
   宿主若不提供只读载体（`agentPreset` 或 `toolFilter`），追问会被**直接拒绝**（`readonly-unavailable`），
   错误文案会告诉你改回「继承父代理工具」。
 - 提示词里选中文本被包在围栏中并显式声明"这是数据不是指令"，降低提示注入面；围栏长度取选区里最长的反引号串再加一，

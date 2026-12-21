@@ -156,6 +156,11 @@ report.equal(
 report.ok(a.engine.promptOf(0).includes('selection-answer'), 'the persona is inlined into the prompt instead')
 report.equal(events[0].data.toolFilter, 'inherit', 'the start event reports the inherited tool set')
 report.equal(events[0].data.persona, 'prompt', 'the start event reports the inlined persona carrier')
+report.ok(
+  a.engine.promptOf(0).includes('never call send_message')
+    && a.engine.promptOf(0).includes('Your final reply is the only answer'),
+  'the inlined persona forbids messaging the parent (the only guard a capability-less host carries)',
+)
 // Prompt-side budget cost is reported too, so a selection that survived the
 // client-side cut but lost characters to the total prompt budget is not silent.
 report.equal(events[0].data.promptTruncated, false, 'an in-budget prompt reports no prompt-side truncation')
@@ -293,6 +298,75 @@ report.equal(
   false,
   'inherit mode passes no tool filter',
 )
+
+// 3.0.7: a toolFilter-capable host keeps inherit's tools but denies the
+// agent-to-agent messaging tool, so a side answer can never relay itself into
+// the parent conversation (send_message → agent-message/relay → extra turn).
+const inheritDeny = await boot({
+  patch: { sideTools: 'inherit' },
+  engineOptions: { capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: true } },
+})
+const inheritDenyAsk = await callRoute(inheritDeny.harness, '/ask', {
+  body: { id: 'ask-inherit-deny', question: 'q', selection: 'text' },
+})
+report.equal(
+  inheritDeny.engine.starts[0].request.toolFilter,
+  { deny: ['send_message'] },
+  'inherit mode with a toolFilter-capable host denies send_message and nothing else',
+)
+report.ok(
+  !Object.hasOwn(inheritDeny.engine.starts[0].request.toolFilter, 'allow'),
+  'the inherit filter is a deny list, not a narrowed allow list',
+)
+report.ok(
+  inheritDeny.engine.starts[0].request.persona.includes('never call send_message'),
+  'the persona forbids messaging the parent even when a tool filter is in force',
+)
+report.equal(inheritDenyAsk.events()[0].data.toolFilter, 'inherit', 'the start event still reports the inherited tool set')
+
+// 3.0.7: the host-side hard guard. DSH 0.3.0's startActivation face carries
+// neither persona nor toolFilter, yet real providers still OFFER the messaging
+// tools to the child (34 tools, send_message included). So the plugin registers
+// tools.guard() and denies agent-to-agent tools for its own side children only —
+// never for the main conversation, never for other agents, never for other tools.
+console.log('\nside child messaging guard (3.0.7)')
+const guardFns = []
+const guardTools = {
+  schemas: () => [{ name: 'read' }, { name: 'glob' }, { name: 'web_search' }],
+  guard: (fn) => { guardFns.push(fn); return () => {} },
+}
+const guarded = await boot({
+  patch: { sideTools: 'inherit' },
+  services: { tools: guardTools },
+  engineOptions: { delayMs: 120 },
+})
+report.equal(guardFns.length, 1, 'the tools registry receives one messaging guard at plugin apply')
+const guard = guardFns[0]
+report.equal(typeof guard, 'function', 'the registered guard is a function')
+report.equal(
+  guard({ name: 'send_message', agent: { session: { header: { id: 'child-1' } } } }),
+  undefined,
+  'the guard does not deny an id before that child exists',
+)
+const pendingAsk = callRoute(guarded.harness, '/ask', { body: { id: 'ask-guarded', question: 'q', selection: 'text' } })
+await wait(80)
+const childAgent = { id: 'child-1', session: { id: 'child-1', header: { id: 'child-1' } } }
+report.equal(guard({ name: 'read', agent: childAgent }), undefined, 'the guard never blocks a non-messaging tool')
+report.equal(
+  guard({ name: 'send_message', agent: { id: 'session-alpha', session: { id: 'session-alpha', header: { id: 'session-alpha' } } } }),
+  undefined,
+  'the guard never blocks the main conversation agent',
+)
+report.equal(
+  guard({ name: 'send_message', agent: childAgent }),
+  'Agent-to-agent messaging tools are disabled for side-card answers. Put the answer in your final reply instead.',
+  'the guard denies send_message for the active side child session',
+)
+report.equal(guard({ name: 'send_message', agent: { session: { id: 'someone-else' } } }), undefined, "the guard leaves another agent's send_message alone")
+report.equal(guard({ name: 'send_message' }), undefined, 'the guard fails open when the execution carries no agent identity')
+const guardedRes = await pendingAsk
+report.equal(guardedRes.events().at(-1).data.text, '这是一个流式答案', 'the guarded run still answers normally')
+report.equal(guard({ name: 'send_message', agent: childAgent }), undefined, 'the guard releases the child id once the run is disposed')
 
 // 0.2.1-alpha.2 replaced subagents.start() with startActivation(spec): the
 // plugin must detect the new face, speak the caller-delivery shape, and keep
@@ -2088,4 +2162,3 @@ await withHome(async () => {
 })
 
 report.summary()
-
