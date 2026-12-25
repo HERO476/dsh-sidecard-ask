@@ -1,5 +1,37 @@
 # Changelog
 
+## 3.0.8
+
+**主题：修复 2026-12-24 实测报告（3.0.7 × DSH 0.3.0-rc.5）的 P1「任务管理 tab 抢走追问卡片焦点」与 P2「刷新后右栏残留『该卡片已关闭』孤儿 tab」。无新依赖、不改宿主。**
+
+### 修复
+
+- **P1 · 原生右侧栏 / better-sidebar 镜像栏：新追问的卡片被同会话的「任务管理」tab 抢走焦点（3.0.0 起，rc.5 实测复现）**
+  - 现象：`dsh-better-sidebar@0.36.0` 的 `autoOpenSubagent` 在检测到子代理时自动激活「任务管理」页，晚于插件 `openTab` 约半秒（实测 +400 ms 追问 tab active，+800 ms 被抢，持续 10 s+），卡片其实在流式渲染但用户看不见，要点一下「追问」tab 才出现。
+  - 修复：新增 `holdRailFocus(kind, sessionId, stillWanted, reactivate)`。`surfaces.native.open()` 与 `surfaces.better.open()` 成功后，在最长 2 s 的窗口内每 250 ms 检查一次宿主公开的 `controller.active()`；若活动 tab 不是本卡 kind，就重新 `openTab`（幂等聚焦）把卡片 tab 顶回最前。卡片被关闭/替换、用户切到别的会话、窗口到期，任一条件满足立即停止；宿主没有 `active()`（旧版本）时完全不介入。
+- **P2 · 刷新后右栏残留「追问」孤儿 tab，渲染「该卡片已关闭 / 关闭此页」**
+  - 根因：0.3.0-rc.5 的 `sidebarRight` 把打开过的 tab 持久化到 `dsh.sidebar-right.v1.<sessionId>`，并在**会话 seat 挂载之后**才把恢复的布局灌进 `controller.openTabs`；插件注册时的那次清扫与 900 ms 重试都跑在它前面，于是晚到的孤儿行一直留着。`CardHost` 只把它画成「该卡片已关闭」。
+  - 修复：`sweepOrphanRailTabs()` 改为按「是否有活卡认领」判断——`store.state.cards` 里没有 `surface` 匹配且 `open !== false` 的卡时，清单里同 kind 的行即孤儿并 `closeIn`；`CARD_KIND` 与 better-sidebar 镜像的 `CARD_KIND_BETTER` 同规则（此前 better 行刻意不扫，导致 better 栏同样残留）。并在原生适配器注册时订阅 `controller.openTabs`（若提供 `subscribe`），清单一更新就清扫；外来 kind（如「任务管理」）与活卡认领的 tab 永不触碰。
+- 版本：`package.json` / `PLUGIN_VERSION` / `CLIENT_VERSION` → **3.0.8**。
+
+### 测试
+
+- `test/contract-test.mjs` **1631 → 1642**（+11）：焦点守卫——开卡一次 `openTab`、活动 tab 被换成 `subagent` 后 600 ms 内重新以 `CARD_KIND` 激活同一 `cardId`、卡片关闭后不再激活；晚到清单清扫——900 ms 重试之后才出现的 `CARD_KIND` 与 `CARD_KIND_BETTER` 行在 `openTabs` 更新时被关、`subagent` 行不动、活卡认领的 tab 不扫。
+- `verify` 94 / `contract` 1642 / `smoke` 494 全部 0 failed；`gen-locale --check`、`fix-anchors --check` 通过。
+
+### 说明（对上轮报告的更正）
+
+- 上轮报告里的 **F3「better-sidebar 跨会话串页」是误判**：复核时按可见性测量，better-sidebar 0.36 的面板是按会话隔离的——会话 B 里保留的 A 卡片 DOM `visible:false`（`getBoundingClientRect().width === 0`），B 自己的追问正常出卡；A 的卡片并未显示在 B 上。无需改动，本版未改 better 的 tab 语义。
+
+### 隔离实测（2026-12-25，独立 `DSH_HOME`，`dsh web` 0.3.0-rc.5 + `dsh-better-sidebar@0.36.0` + Chromium，工作区 3.0.8）
+
+- `/ping` → `3.0.8`；`state.client.better`：`available:true`、`version:"0.36.0"`、21 项能力。
+- **F1 · better 镜像栏（`sideSurface:"auto"`）**：选 `papaya` 追问「芒果的英文是什么？」→ 每 120 ms 采样 30 次：前 3 次（≤360 ms）`*追问`；第 4–5 次（480–600 ms）被 `任务管理` 抢走；第 6 次（720 ms）起 `*追问` 恢复并保持到采样结束（3.6 s）；卡片 `已完成`、`vis:true`、无 console 错误。**通过。**
+- **F1 · 原生右栏（`sideSurface:"native-rightbar"`，better 仍安装）**：选 `papaya` 追问「荔枝的英文是什么？」→ 120/240/360 ms `*追问`；480/600 ms 被 `*任务管理` 抢走；720 ms 起 `*追问` 恢复并保持到 3600 ms；卡片 `已完成`、`vis:true`。**通过。**
+- **F2 · 刷新后孤儿 tab**：两种承载面各做一轮——追问出卡（`beforeReload`：`追问*` + `任务管理`，卡片可见）→ `reload` → 等 9 s + 再等 4 s：`tabs` 只剩 `任务管理`，**无「追问」孤儿 tab**，`closedFace: []`（`[data-dsa-action="close-orphan-tab"]` 0 个），无 console 错误。**通过。**（修复前同一流程在刷新后保留「追问」tab 并渲染「该卡片已关闭 / 关闭此页」。）
+- **对照**：无 better-sidebar 时原生右栏流程（rc.5 审计已测）不受影响；3.0.7 的 `send_message` 三层防线（persona 禁令 + `toolFilter` deny + `tools.guard` 硬闸门）在 rc.5 上 14 个子会话 0 次 `send_message`、0 relay，本版未触碰该逻辑。
+- 证据：`2026-12-24/dsh-latest-compat-bugcheck/outputs/evidence/fix-3.0.8/`（时间线与截图）、`verify-308.json` / `verify-f2-308.json`。
+
 ## 3.0.7
 
 **主题：修复 2026-12-21 实测报告（3.0.6 × DSH 0.3.0-rc.4）的唯一 P1——侧边卡片子代理通过 `send_message` 把答案发进主对话，导致主对话被注入「收到任务消息」并额外启动一轮主模型回复（多花 token、污染上下文）。无新依赖、不改宿主。**

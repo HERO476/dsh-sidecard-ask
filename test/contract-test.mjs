@@ -5236,6 +5236,114 @@ report.equal(orphanClosed.at(-1)?.kind, pure.CARD_KIND, 'the close targets the c
 report.equal(orphanRows.length, 0, 'no rail tab survives the deleted entry')
 report.equal(orphanClient.module.api.snapshot().history.length, 0, 'the deleted entry is gone from the manager too')
 
+console.log('\nrail focus guard (3.0.8)')
+// dsh-better-sidebar 0.36 的 autoOpenSubagent 在子代理出现时把「任务管理」页顶到
+// 最前（实测约 +800 ms，晚于我们的 openTab 约半秒），用户看不到刚打开的追问卡片。
+// 宿主公开 controller.active() 时，插件在 2 s 窗口内把卡片 tab 重新激活。
+const focusOpened = []
+let focusActive = null
+const focusCtx = makeClientCtx({
+  services: {
+    sidebarRightTabs: { register: () => () => {} },
+    sidebarRight: {
+      openTab: (kind, request) => {
+        focusOpened.push({ kind, request })
+        focusActive = { id: 'tab-' + focusOpened.length, kind }
+      },
+      closeIn: () => {},
+      openTabs: { getSnapshot: () => [] },
+      mounted: { getSnapshot: () => 'session-alpha', subscribe: () => () => {} },
+      active: () => focusActive,
+    },
+  },
+})
+const focusClient = loadClientModule({ fetchImpl: hostFetch, language: 'zh-CN' })
+focusClient.module.apply(focusCtx.ctx)
+const focusActions = focusCtx.find('shell.overlay', pure.IDS.overlay).component().props.actions
+await focusActions.saveConfig({ ...focusClient.module.api.snapshot().config, sideSurface: 'native-rightbar' })
+focusActions.submit(
+  {
+    text: '焦点守卫的选中文本',
+    rect: { left: 5, top: 5, right: 200, bottom: 25, width: 195, height: 20 },
+    zone: 'task',
+    cross: false,
+    slotPath: ['sidebar.right.pane.tab'],
+    kind: 'text',
+  },
+  { question: '焦点守卫', carrier: 'side' },
+)
+await new Promise(resolve => setTimeout(resolve, 120))
+report.equal(focusOpened.length, 1, 'the card opens its native tab once')
+const focusCard = focusClient.module.api.snapshot().cards[0]
+report.equal(focusCard?.surface, 'native-rightbar', 'the card is on the native rail')
+// 「任务管理」页抢走焦点（约半秒后）
+focusActive = { id: 'tasks-tab', kind: 'subagent' }
+await new Promise(resolve => setTimeout(resolve, 600))
+report.ok(focusOpened.length >= 2, 'a foreign tab stealing focus is answered by re-activating the card tab')
+report.equal(focusOpened.at(-1)?.kind, pure.CARD_KIND, 'the re-activation opens the card kind')
+report.equal(focusOpened.at(-1)?.request?.params?.cardId, focusCard?.id, 'the re-activation names the same card')
+// 卡片关闭后，守卫必须停止再激活
+focusActions.close(focusCard)
+const openedAtClose = focusOpened.length
+focusActive = { id: 'tasks-tab-2', kind: 'subagent' }
+await new Promise(resolve => setTimeout(resolve, 600))
+report.equal(focusOpened.length, openedAtClose, 'after the card closes the guard stops re-activating')
+
+console.log('\nlate-restored rail tabs are swept on inventory update (3.0.8)')
+// 0.3.0-rc.5 在会话 seat 挂载之后才把恢复的布局灌进 openTabs，注册时的清扫与
+// 900 ms 重试都跑在它前面 → 刷新后留一个「该卡片已关闭」的孤儿 tab。订阅清单后，
+// 晚到的孤儿行一出现就被清掉；活卡认领的 tab 与别人的 kind 不受影响。
+const lateRows = []
+const lateClosed = []
+const lateListeners = new Set()
+const lateCtx = makeClientCtx({
+  services: {
+    sidebarRightTabs: { register: () => () => {} },
+    sidebarRight: {
+      openTab: () => {},
+      closeIn: (sessionId, tabId) => {
+        const at = lateRows.findIndex(row => row.tabId === tabId)
+        lateClosed.push({ sessionId, tabId, kind: at >= 0 ? lateRows[at].kind : null })
+        if (at >= 0) lateRows.splice(at, 1)
+      },
+      openTabs: {
+        getSnapshot: () => lateRows.slice(),
+        subscribe: (fn) => { lateListeners.add(fn); return () => lateListeners.delete(fn) },
+      },
+      mounted: { getSnapshot: () => 'session-alpha', subscribe: () => () => {} },
+    },
+  },
+})
+const lateClient = loadClientModule({ fetchImpl: hostFetch, storage: createLocalStorageStub(), language: 'zh-CN' })
+lateClient.module.apply(lateCtx.ctx)
+await new Promise(resolve => setTimeout(resolve, 1000))
+report.ok(lateListeners.size >= 1, 'the plugin subscribed to the rail tab inventory')
+lateRows.push({ sessionId: 'session-alpha', tabId: 'late-card-tab', kind: pure.CARD_KIND })
+lateRows.push({ sessionId: 'session-alpha', tabId: 'late-tasks-tab', kind: 'subagent' })
+lateRows.push({ sessionId: 'session-alpha', tabId: 'late-better-tab', kind: pure.CARD_KIND_BETTER })
+for (const fn of [...lateListeners]) fn()
+report.ok(lateClosed.some(c => c.tabId === 'late-card-tab'), 'a card tab restored after the retry window is closed when the inventory updates')
+report.ok(lateClosed.some(c => c.tabId === 'late-better-tab'), 'a mirrored better-sidebar card tab is swept by the same rule')
+report.ok(lateRows.some(r => r.tabId === 'late-tasks-tab'), 'a foreign tab kind is never touched by the late sweep')
+// 活卡认领的 tab 不能被清扫
+const lateActions = lateCtx.find('shell.overlay', pure.IDS.overlay).component().props.actions
+await lateActions.saveConfig({ ...lateClient.module.api.snapshot().config, sideSurface: 'native-rightbar' })
+lateActions.submit(
+  {
+    text: '活卡的选中文本',
+    rect: { left: 5, top: 5, right: 200, bottom: 25, width: 195, height: 20 },
+    zone: 'task',
+    cross: false,
+    slotPath: ['sidebar.right.pane.tab'],
+    kind: 'text',
+  },
+  { question: '活卡', carrier: 'side' },
+)
+await new Promise(resolve => setTimeout(resolve, 120))
+lateRows.push({ sessionId: 'session-alpha', tabId: 'live-card-tab', kind: pure.CARD_KIND })
+for (const fn of [...lateListeners]) fn()
+report.ok(lateRows.some(r => r.tabId === 'live-card-tab'), 'a tab claimed by a live card is never swept')
+
 // A4：承载面标签要说"这张卡现在挂在哪个宿主"，而不是用户选的全局偏好。
 // 两个宿主可能同时存在，读 state.surface 会把 better 栏里的卡标成原生右栏。
 report.ok(

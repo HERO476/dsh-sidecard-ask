@@ -162,7 +162,7 @@ window.__ModuleLoader__.load({
      * the Host and the module's `api.version` both read it, so a report can
      * never claim a generation the browser is not actually running.
      */
-const CLIENT_VERSION = '3.0.7'
+const CLIENT_VERSION = '3.0.8'
 
     /**
      * Tab kind served by the DSH native right rail (also its implementation id).
@@ -2745,6 +2745,52 @@ const CLIENT_VERSION = '3.0.7'
      * better-sidebar plugin is an optional third party, and the built-in flow
      * card is the guaranteed fallback that needs nothing at all.
      */
+    /**
+     * Timer of the short "keep the card tab in front" guard (3.0.8).
+     * One guard at a time: a newer open replaces an older one.
+     */
+    let railFocusGuard = null
+
+    /**
+     * Keep a just-opened side-card tab in front for a short window (3.0.8).
+     *
+     * dsh-better-sidebar 0.36's `autoOpenSubagent` opens its Tasks page when
+     * the side answer spawns a child agent — roughly half a second AFTER our
+     * own `openTab`, which steals focus from the card the user just asked
+     * for (the answer streams into a tab they cannot see until they click
+     * 追问). Re-assert the card tab while the rail's active tab is something
+     * else, for at most 2 s, only while the user is still on the same session
+     * and the card is still open, and only on hosts that publish `active()`.
+     * A host without `active()` is left alone (no way to tell, no guessing).
+     * @param {string} kind - tab kind to keep in front.
+     * @param {string|null} sessionId - session the card belongs to.
+     * @param {() => boolean} stillWanted - false once the card is closed/replaced.
+     * @param {() => void} reactivate - focuses the card tab (idempotent open).
+     */
+    function holdRailFocus(kind, sessionId, stillWanted, reactivate) {
+      const controller = surfaces.native === null ? null : surfaces.native.controller
+      if (controller === null || controller === undefined) return
+      if (typeof controller.active !== 'function') return
+      if (railFocusGuard !== null) { clearTimeout(railFocusGuard); railFocusGuard = null }
+      const deadline = Date.now() + 2000
+      const tick = () => {
+        railFocusGuard = null
+        if (Date.now() > deadline) return
+        try {
+          if (!stillWanted()) return
+          const current = store.state.sessionId
+          if (typeof sessionId === 'string' && sessionId !== '' && typeof current === 'string' && current !== '' && current !== sessionId) return
+          let active
+          try { active = controller.active() } catch { active = undefined }
+          if (active !== undefined && active !== null && active.kind !== kind) {
+            try { reactivate() } catch { /* the rail owns its tab */ }
+          }
+        } catch { /* never let the guard break the page */ }
+        railFocusGuard = setTimeout(tick, 250)
+      }
+      railFocusGuard = setTimeout(tick, 250)
+    }
+
     const surfaces = {
       native: {
         kind: 'native-rightbar',
@@ -2803,6 +2849,18 @@ const CLIENT_VERSION = '3.0.7'
             this.cardId = null
             throw error
           }
+          // 3.0.8：dsh-better-sidebar 的 autoOpenSubagent 会在子代理出现时把
+          // 「任务管理」页顶到最前，晚于这次 openTab 约半秒，于是用户看不到
+          // 刚打开的追问卡片。短时守住焦点；卡片被关/被替换/切了会话就停。
+          holdRailFocus(
+            CARD_KIND,
+            typeof openSession === 'string' && openSession !== '' ? openSession : null,
+            () => {
+              const live = store.state.cards.find(item => item.id === card.id)
+              return live !== undefined && live.open !== false && live.surface === 'native-rightbar'
+            },
+            () => { this.controller.openTab(CARD_KIND, { params: { cardId: card.id }, revealIfOpened: true }) },
+          )
           return true
         },
         close(card) {
@@ -2941,12 +2999,21 @@ const CLIENT_VERSION = '3.0.7'
           // `meta` is the transport for the card id (feature `tabMeta`), and
           // `dedupeKey` on our descriptor is what collapses repeat opens onto
           // the same tab; both are part of the stable consumer contract.
-          this.service.openTab(
-            { type: CARD_KIND_BETTER, id: tabId, title: t('answerTitle'), meta: { cardId: card.id } },
-            typeof targetSession === 'string' && targetSession !== '' ? { sessionId: targetSession } : undefined,
-          )
+          const seed = { type: CARD_KIND_BETTER, id: tabId, title: t('answerTitle'), meta: { cardId: card.id } }
+          const scope = typeof targetSession === 'string' && targetSession !== '' ? { sessionId: targetSession } : undefined
+          this.service.openTab(seed, scope)
           this.cardId = card.id
           this.owners.set(ownerKeyOf(targetSession), card.id)
+          // 3.0.8：同 native.open —— autoOpenSubagent 的「任务管理」页会抢焦点。
+          holdRailFocus(
+            CARD_KIND_BETTER,
+            typeof targetSession === 'string' && targetSession !== '' ? targetSession : null,
+            () => {
+              const live = store.state.cards.find(item => item.id === card.id)
+              return live !== undefined && live.open !== false && live.surface === 'better-sidebar'
+            },
+            () => { this.service.openTab(seed, scope) },
+          )
           return true
         },
         close(card) {
@@ -6975,23 +7042,32 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
          */
         function sweepOrphanRailTabs() {
           const native = surfaces.native
-          if (native !== null && native !== undefined && native.cardId === null
-            && native.controller !== null && native.controller !== undefined) {
-            let rows = []
-            try {
-              rows = typeof native.controller.openTabs?.getSnapshot === 'function'
-                ? native.controller.openTabs.getSnapshot()
-                : []
-            } catch { rows = [] }
-            for (const row of Array.isArray(rows) ? rows : []) {
-              if (row?.kind !== CARD_KIND) continue
-              if (typeof row.sessionId !== 'string' || typeof row.tabId !== 'string') continue
-              try { native.controller.closeIn(row.sessionId, row.tabId) } catch { /* rail owns it */ }
-            }
+          if (native === null || native === undefined) return
+          if (native.controller === null || native.controller === undefined) return
+          let rows = []
+          try {
+            rows = typeof native.controller.openTabs?.getSnapshot === 'function'
+              ? native.controller.openTabs.getSnapshot()
+              : []
+          } catch { rows = [] }
+          // 3.0.8: a live card on either adapter means its tab is not an orphan.
+          // Cards are process memory; after a reload (or a late layout restore)
+          // the rail still holds rows nobody claims — 0.3.0-rc.5 restores them
+          // from its persisted layout only after the session seat mounts, which
+          // is later than the registration-time sweep and the 900 ms retry.
+          // better-sidebar's mirrored tabs live in the same rail inventory, so
+          // they are swept by the same rule (only while no live better card
+          // claims the rail).
+          const liveNative = store.state.cards.some(item => item.surface === 'native-rightbar' && item.open !== false)
+          const liveBetter = store.state.cards.some(item => item.surface === 'better-sidebar' && item.open !== false)
+          for (const row of Array.isArray(rows) ? rows : []) {
+            if (row === null || typeof row !== 'object') continue
+            const kind = row.kind
+            const orphan = kind === CARD_KIND ? !liveNative : (kind === CARD_KIND_BETTER && !liveBetter)
+            if (!orphan) continue
+            if (typeof row.sessionId !== 'string' || typeof row.tabId !== 'string') continue
+            try { native.controller.closeIn(row.sessionId, row.tabId) } catch { /* rail owns it */ }
           }
-          // better 栏刻意不在这里扫：插件的 tab 只有在宿主真的 mount 它时才
-          // 存在，而 mount 是“当前页面有卡片”的证明；多窗口下另一个窗口的
-          // 活跃卡片与本页共享同一个 session，盲扫会替它关掉 tab。
         }
 
         const actions = {
@@ -8236,6 +8312,17 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
               surfaces.native.controller = controller ?? null
               // 布局恢复出来的 tab 没有卡片认领，注册完立刻清一次。
               try { sweepOrphanRailTabs() } catch { /* best effort */ }
+              // 3.0.8：0.3.0-rc.5 在会话 seat 挂载之后才把恢复的布局灌进
+              // openTabs，注册时那次清扫和 900 ms 重试都跑在它前面，于是刷新
+              // 后仍留一个「该卡片已关闭」的孤儿 tab。订阅清单：晚到的孤儿行
+              // 一出现就清掉（只清没有活卡认领的 kind，见 sweepOrphanRailTabs）。
+              try {
+                const openTabs = controller?.openTabs
+                if (openTabs !== undefined && openTabs !== null && typeof openTabs.subscribe === 'function') {
+                  const offOpenTabs = openTabs.subscribe(() => { try { sweepOrphanRailTabs() } catch { /* best effort */ } })
+                  if (typeof offOpenTabs === 'function') disposers.push(offOpenTabs)
+                }
+              } catch { /* the subscription is optional */ }
               // Register the tab TYPE first, then its body/title slots — and
               // roll the type back if a slot refuses to register.
               //
@@ -8520,6 +8607,9 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
           try { sweepOrphanRailTabs() } catch { /* best effort */ }
         }, 900)
         disposers.push(() => clearTimeout(orphanSweepTimer))
+        disposers.push(() => {
+          if (railFocusGuard !== null) { clearTimeout(railFocusGuard); railFocusGuard = null }
+        })
 
         // Cross-tab history sync, SAME ORIGIN only. The desktop shell loads the
         // page from `dsh-app://app/`, so its localStorage is a different store
