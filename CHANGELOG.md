@@ -1,5 +1,28 @@
 # Changelog
 
+## 3.0.9
+
+**主题：修复 2026-12-27 实测报告（3.0.8 × DSH 0.4.0-rc.1）的阻断项与三项残留——engines 放行 0.4.0 代际、兼容矩阵纳入 0.3.0-rc.5/0.4.0-rc.1、`subagentToolFilter` 误报、better-sidebar 约 200 ms 焦点闪烁。无新依赖、不改宿主。**
+
+### 修复
+
+- **P1 · 0.4.0-rc.1 整包被跳过**：`engines.dsh` 追加 `|| >=0.4.0-0 <0.5.0-0`。`<0.4.0-0` 在 SemVer 里排除 0.4.0 的所有预发布（`0.4.0-0 < 0.4.0-rc.1 < 0.4.0`），所以 3.0.8 在桌面端 0.4.0-rc.1 上既不能安装也不挂载。版本号三处同步：`package.json` / `index.js` `PLUGIN_VERSION` / `client.js` `CLIENT_VERSION` → **3.0.9**。
+- **P2 · 矩阵与闸门盲区**：`tools/compat-probe.mjs` 的 `VERSIONS` 增加 `0.3.0-rc.5`、`0.4.0-rc.1`（均作为 gate，不再漏掉引擎已放行或真实宿主正在跑的代际）；`test/verify.mjs` 同步 engines 期望串、floor 白名单与矩阵版本断言。
+- **P3 · `subagentToolFilter` 误报**：该行改为读 `@deepseek-ai/dsh-subagent` 中真实 provider 能力字面量 `toolFilter: true`（新增 `providerToolFilter` / `providerPersona` 标记），0.4.0-rc.1 与 0.3.0-rc.5 均正确显示 ❌；`providerCaps` 行改读 `subagentCapabilities`（只表示能力对象存在）。插件运行时仍按 provider 实际能力降级，不改行为。
+- **P3 · 焦点瞬时闪烁**：`holdRailFocus` 订阅 `controller.openTabs`（`任务管理` tab 新增时立即同步夺回焦点），并把兜底轮询从 250 ms 缩到 50 ms；守卫在卡片关闭/替换、切会话、2 s 到期、插件 dispose 时清定时器并取消订阅。`surfaces.native.open()` / `surfaces.better.open()` 的调用方不变。
+
+### 测试
+
+- `test/verify.mjs` 引擎/矩阵断言更新；`test/contract-test.mjs` 焦点守卫用例覆盖：inventory 更新立即重激活、无 inventory 更新的纯焦点切换在 150 ms 内被 50 ms 兜底轮询夺回、卡片关闭后停止并取消订阅。
+- `verify` **97** / `contract` **1646** / `smoke` **494** 全部 0 failed；`gen-locale --check` 通过；`node tools/compat-probe.mjs 0.3.0-rc.5 0.4.0-rc.1 --require` exit 0（`subagentToolFilter` 两版均 ❌、`toolRegistry` 仍为 advisory ❌）。
+
+### 隔离实测（2026-12-27，独立 `DSH_HOME`，`dsh web` 0.4.0-rc.1 + `dsh-better-sidebar@0.36.0` + Chromium，工作区 3.0.9，**不需要放宽 engines**）
+
+- 安装：`dsh plugin --profile web add link:D:/Users/34332/AI/dsh-sidecard-ask` 直接通过；`/ping` → `3.0.9`；`/diag` 正常；无 cookie `/state` → 401。
+- `sideSurface:"auto"`（better-sidebar）与强制 `native-rightbar` 各做两次追问（`mango`、`banana`）：提交后 25–30 ms 采样 3 s，`foreignSamples=0`、`cardHiddenSamples=0`、`active` 始终是「追问」；首次「任务管理」tab 分别在 +502 ms（auto）/ +513 ms（native）出现但未夺走焦点；第二次任务页已存在同样 0 次；卡片完成，无 console 错误。
+- 刷新后仍无「追问」孤儿 tab（右栏只剩「任务管理」）。
+- 证据：`2026-12-27/dsh-latest-compat-bugcheck/outputs/evidence/fix-3.0.9/`（`verify-309-auto.json` / `verify-309-native-rightbar.json` 及截图）。
+
 ## 3.0.8
 
 **主题：修复 2026-12-24 实测报告（3.0.7 × DSH 0.3.0-rc.5）的 P1「任务管理 tab 抢走追问卡片焦点」与 P2「刷新后右栏残留『该卡片已关闭』孤儿 tab」。无新依赖、不改宿主。**

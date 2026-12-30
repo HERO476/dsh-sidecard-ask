@@ -479,6 +479,14 @@ dsh-better-sidebar 为此专门带了一条防御（`html[data-platform] body>[d
 > 桌面端 `/sidecard-ask/api/*` 全 404。3.0.5 加上 `>=0.3.0-0 <0.4.0-0` 后在隔离宿主上实测恢复：
 > `/diag` 读数 `route: "prefix"`、`authGate: "host-gate"`、`authField: "kept"`、`fenceDelegation: "route-policy"`，
 > 三个槽位与 `/ask` 子代理链路均正常。**设置页渲染与「划词→右栏卡片」交互在 0.3.0 上仍未实测**。
+>
+> **2026-12-27 更正（3.0.9）**：桌面端已升到 `@deepseek-ai/dsh-desktop-runtime` / `@deepseek-ai/dsh`
+> **0.4.0-rc.1**（`DeepSeek Harness.exe` FileVersion 0.4.0-rc.1；安装时间 2026-12-27 15:03）；
+> npm `@deepseek-ai/dsh` 为 `latest = 0.3.0-rc.5`、`next = 0.4.0-rc.1`。3.0.8 的 `engines.dsh`
+> 末段 `<0.4.0-0` 把 0.4.0-rc.1 排除，桌面端整包跳过（`/sidecard-ask/api/*` 全 404）。
+> 3.0.9 追加 `>=0.4.0-0 <0.5.0-0`；隔离 `dsh web` 0.4.0-rc.1 + `dsh-better-sidebar@0.36.0` 实测：
+> 安装通过，`/ping` → 3.0.9，`/diag` 正常，`/state` 无 cookie 401，better 与原生右栏均出卡完成
+> （`mango` / `banana`），25–30 ms 采样下焦点 0 次被抢（详见 CHANGELOG 3.0.9）。
 
 ---
 
@@ -1021,7 +1029,7 @@ npm deprecate "<旧包名>@*" "Renamed to <新包名> - <原因>"       # 旧名
    此外，本版一度新增过 `tools/balance-check.mjs` 与 `tools/i18n-check.mjs` 两个"替代检查"，
    **现已删除**：它们本身有错（前者把 8 个源文件全误报为残损，后者解析出 0 个词典键并误报上百条缺失），
    属于会撒谎的检查器——跑不了测试时应当标注"未验证"，而不是用一个错的检查器去证明没问题。
-3. **原生右侧栏承载面的渲染证明**：2026-12-17 已在隔离 `dsh web` 0.3.0-rc.3 + Chromium 上实测，原生右侧栏与 `dsh-better-sidebar@0.35.1` 两条路都能打开 tab 并渲染卡片（见 CHANGELOG 3.0.6）；2026-12-25 在 `dsh web` 0.3.0-rc.5 + `dsh-better-sidebar@0.36.0` 上复核：原生右栏与 better 镜像栏都能出卡；better 的 `autoOpenSubagent` 会在约 +0.5 s 把「任务管理」页顶到最前抢走焦点，3.0.8 的 `holdRailFocus` 在 2 s 窗口内把卡片 tab 重新激活（实测 +720 ms 恢复并保持到 3.6 s 采样结束）；刷新后残留的孤儿 tab 由 `openTabs` 订阅清扫（见 CHANGELOG 3.0.8）。
+3. **原生右侧栏承载面的渲染证明**：2026-12-17 已在隔离 `dsh web` 0.3.0-rc.3 + Chromium 上实测，原生右侧栏与 `dsh-better-sidebar@0.35.1` 两条路都能打开 tab 并渲染卡片（见 CHANGELOG 3.0.6）；2026-12-25 在 `dsh web` 0.3.0-rc.5 + `dsh-better-sidebar@0.36.0` 上复核：原生右栏与 better 镜像栏都能出卡；better 的 `autoOpenSubagent` 会在约 +0.5 s 把「任务管理」页顶到最前抢走焦点，3.0.8 的 `holdRailFocus` 在 2 s 窗口内把卡片 tab 重新激活（实测 +720 ms 恢复并保持到 3.6 s 采样结束）；刷新后残留的孤儿 tab 由 `openTabs` 订阅清扫（见 CHANGELOG 3.0.8）。3.0.9 起 `holdRailFocus` 订阅 `openTabs`（新 tab 出现即夺回）并用 50 ms 兜底轮询；2026-12-27 在 `dsh web` 0.4.0-rc.1 + `dsh-better-sidebar@0.36.0` 上以 25–30 ms 采样复核：`任务管理` tab 在 +502 ms（auto）/ +513 ms（native）出现，`active` 始终是「追问」，0 次被抢、0 次卡片隐藏（见 CHANGELOG 3.0.9）。
    适配器接受打开请求后 600ms 内若没有观察到我们的卡片组件挂载，3.0.0 起不会把卡片搬到浮层（浮层已删除），而是保留 tab 并提示：目标承载面没有渲染这张卡片，可在设置 → 历史追问卡片中恢复（卡片数据在 store 与历史里，流式内容不丢）。
 4. **主对话承载的"发送"依赖客户端会话服务**：`ctx.sessions.using(...).prompt(...)` 在会话未被保留/不可用时降级为草稿写入，
    降级时会在卡片上明确显示，需要手动按 Enter。

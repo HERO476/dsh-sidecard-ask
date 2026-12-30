@@ -119,10 +119,18 @@ report.ok(host.Config === undefined, 'host deliberately exports no Config schema
 // this machine upgraded to. `>=0.3.0-0 <0.4.0-0` is the deliberate new minor
 // line; `-0` keeps the floor at the lowest possible 0.3.0 prerelease.
 //   0.2.1-rc.5 / 0.2.2 / 0.2.3-alpha.2 / 0.3.0-rc.1  → true  (both flags)
-//   0.4.0                                            → false (both flags)
+//   0.4.0-rc.1 / 0.4.0                               → false at this point (before 3.0.9)
+//
+// 3.0.9: a fifth alternative covers the 0.4.0 generation. DSH 0.4.0-rc.1
+// (desktop 2026-12-27) again skipped the whole bundle because the 0.3.0 line
+// ended at `<0.4.0-0`; that bound excludes every 0.4.0 prerelease. The new
+// `>=0.4.0-0 <0.5.0-0` line admits 0.4.0-rc.1 and every 0.4.x while keeping
+// 0.5.0 prereleases out.
+//   0.2.1-rc.5 / 0.2.2 / 0.2.3-alpha.2 / 0.3.0-rc.1 / 0.4.0-rc.1 → true (both flags)
+//   0.5.0-0 / 0.5.0-rc.1                                         → false (both flags)
 report.equal(
   manifest.engines?.dsh,
-  '>=0.2.1-rc.5 <0.3.0-0 || >=0.2.2-0 <0.3.0-0 || >=0.2.3-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0',
+  '>=0.2.1-rc.5 <0.3.0-0 || >=0.2.2-0 <0.3.0-0 || >=0.2.3-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0 || >=0.4.0-0 <0.5.0-0',
   'engines.dsh starts at the oldest generation this code speaks',
 )
 report.equal(
@@ -136,7 +144,7 @@ report.ok(
 )
 // A substring pin cannot evaluate semver, but it can stop the `0.2.3` alternative
 // from being dropped again by an edit that only looks at the older two.
-for (const floor of ['>=0.2.1-rc.5', '>=0.2.2-0', '>=0.2.3-0', '>=0.3.0-0']) {
+for (const floor of ['>=0.2.1-rc.5', '>=0.2.2-0', '>=0.2.3-0', '>=0.3.0-0', '>=0.4.0-0']) {
   report.ok(
     manifest.engines?.dsh?.includes(floor),
     `engines.dsh keeps the ${floor} floor (0.2.3-alpha.* must parse under PLAIN semver too)`,
@@ -153,7 +161,7 @@ const probeMatrix = probeSource.slice(
   probeSource.indexOf('const VERSIONS'),
   probeSource.indexOf('const ADVISORY_VERSIONS'),
 )
-for (const generation of ['0.2.1-rc.5', '0.2.2-rc.5', '0.2.3-alpha.3', '0.3.0-rc.1']) {
+for (const generation of ['0.2.1-rc.5', '0.2.2-rc.5', '0.2.3-alpha.3', '0.3.0-rc.1', '0.3.0-rc.5', '0.4.0-rc.1']) {
   report.ok(
     probeMatrix.includes(`'${generation}'`),
     `compat matrix probes ${generation} (engines.dsh admits that generation)`,

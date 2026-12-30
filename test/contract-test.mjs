@@ -5236,12 +5236,15 @@ report.equal(orphanClosed.at(-1)?.kind, pure.CARD_KIND, 'the close targets the c
 report.equal(orphanRows.length, 0, 'no rail tab survives the deleted entry')
 report.equal(orphanClient.module.api.snapshot().history.length, 0, 'the deleted entry is gone from the manager too')
 
-console.log('\nrail focus guard (3.0.8)')
+console.log('\nrail focus guard (3.0.8 / 3.0.9)')
 // dsh-better-sidebar 0.36 的 autoOpenSubagent 在子代理出现时把「任务管理」页顶到
 // 最前（实测约 +800 ms，晚于我们的 openTab 约半秒），用户看不到刚打开的追问卡片。
 // 宿主公开 controller.active() 时，插件在 2 s 窗口内把卡片 tab 重新激活。
+// 3.0.9: inventory subscription reacts immediately when the Tasks tab is
+// newly added, and a 50 ms fallback poll covers a pure focus switch.
 const focusOpened = []
 let focusActive = null
+const focusListeners = new Set()
 const focusCtx = makeClientCtx({
   services: {
     sidebarRightTabs: { register: () => () => {} },
@@ -5251,7 +5254,10 @@ const focusCtx = makeClientCtx({
         focusActive = { id: 'tab-' + focusOpened.length, kind }
       },
       closeIn: () => {},
-      openTabs: { getSnapshot: () => [] },
+      openTabs: {
+        getSnapshot: () => [],
+        subscribe: (fn) => { focusListeners.add(fn); return () => focusListeners.delete(fn) },
+      },
       mounted: { getSnapshot: () => 'session-alpha', subscribe: () => () => {} },
       active: () => focusActive,
     },
@@ -5259,6 +5265,7 @@ const focusCtx = makeClientCtx({
 })
 const focusClient = loadClientModule({ fetchImpl: hostFetch, language: 'zh-CN' })
 focusClient.module.apply(focusCtx.ctx)
+const focusBaselineListeners = focusListeners.size
 const focusActions = focusCtx.find('shell.overlay', pure.IDS.overlay).component().props.actions
 await focusActions.saveConfig({ ...focusClient.module.api.snapshot().config, sideSurface: 'native-rightbar' })
 focusActions.submit(
@@ -5274,20 +5281,29 @@ focusActions.submit(
 )
 await new Promise(resolve => setTimeout(resolve, 120))
 report.equal(focusOpened.length, 1, 'the card opens its native tab once')
+report.ok(focusListeners.size > focusBaselineListeners, 'the guard subscribes to the rail open-tab inventory')
 const focusCard = focusClient.module.api.snapshot().cards[0]
 report.equal(focusCard?.surface, 'native-rightbar', 'the card is on the native rail')
-// 「任务管理」页抢走焦点（约半秒后）
+// 「任务管理」页作为新 tab 出现并抢走焦点：inventory 更新应立即触发重新激活。
 focusActive = { id: 'tasks-tab', kind: 'subagent' }
-await new Promise(resolve => setTimeout(resolve, 600))
-report.ok(focusOpened.length >= 2, 'a foreign tab stealing focus is answered by re-activating the card tab')
+for (const fn of [...focusListeners]) fn()
+await new Promise(resolve => setTimeout(resolve, 30))
+report.ok(focusOpened.length >= 2, 'an inventory update that steals focus is answered by re-activating the card tab')
 report.equal(focusOpened.at(-1)?.kind, pure.CARD_KIND, 'the re-activation opens the card kind')
 report.equal(focusOpened.at(-1)?.request?.params?.cardId, focusCard?.id, 'the re-activation names the same card')
+// 纯焦点切换（没有新增 tab、inventory 不更新）：50 ms 兜底轮询应在 150 ms 内夺回。
+const openedAfterInventory = focusOpened.length
+focusActive = { id: 'tasks-tab-2', kind: 'subagent' }
+await new Promise(resolve => setTimeout(resolve, 150))
+report.ok(focusOpened.length > openedAfterInventory, 'a silent focus switch is answered within the fast fallback poll')
+report.equal(focusOpened.at(-1)?.kind, pure.CARD_KIND, 'the silent-steal re-activation opens the card kind')
 // 卡片关闭后，守卫必须停止再激活
 focusActions.close(focusCard)
 const openedAtClose = focusOpened.length
-focusActive = { id: 'tasks-tab-2', kind: 'subagent' }
-await new Promise(resolve => setTimeout(resolve, 600))
+focusActive = { id: 'tasks-tab-3', kind: 'subagent' }
+await new Promise(resolve => setTimeout(resolve, 180))
 report.equal(focusOpened.length, openedAtClose, 'after the card closes the guard stops re-activating')
+report.equal(focusListeners.size, focusBaselineListeners, 'the guard unsubscribes when it stops')
 
 console.log('\nlate-restored rail tabs are swept on inventory update (3.0.8)')
 // 0.3.0-rc.5 在会话 seat 挂载之后才把恢复的布局灌进 openTabs，注册时的清扫与

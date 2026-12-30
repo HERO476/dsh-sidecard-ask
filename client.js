@@ -162,7 +162,7 @@ window.__ModuleLoader__.load({
      * the Host and the module's `api.version` both read it, so a report can
      * never claim a generation the browser is not actually running.
      */
-const CLIENT_VERSION = '3.0.8'
+  const CLIENT_VERSION = '3.0.9'
 
     /**
      * Tab kind served by the DSH native right rail (also its implementation id).
@@ -2746,10 +2746,20 @@ const CLIENT_VERSION = '3.0.8'
      * card is the guaranteed fallback that needs nothing at all.
      */
     /**
-     * Timer of the short "keep the card tab in front" guard (3.0.8).
+     * Active short "keep the card tab in front" guard (3.0.8; event-driven 3.0.9).
      * One guard at a time: a newer open replaces an older one.
+     * @type {{ timer: ReturnType<typeof setTimeout> | null, unsubscribe: (() => void) | null } | null}
      */
     let railFocusGuard = null
+
+    /** Stop and release the active rail-focus guard (timer + inventory subscription). */
+    function clearRailFocusGuard() {
+      if (railFocusGuard === null) return
+      const guard = railFocusGuard
+      railFocusGuard = null
+      if (guard.timer !== null) clearTimeout(guard.timer)
+      try { guard.unsubscribe?.() } catch { /* the rail owns its listeners */ }
+    }
 
     /**
      * Keep a just-opened side-card tab in front for a short window (3.0.8).
@@ -2757,11 +2767,13 @@ const CLIENT_VERSION = '3.0.8'
      * dsh-better-sidebar 0.36's `autoOpenSubagent` opens its Tasks page when
      * the side answer spawns a child agent — roughly half a second AFTER our
      * own `openTab`, which steals focus from the card the user just asked
-     * for (the answer streams into a tab they cannot see until they click
-     * 追问). Re-assert the card tab while the rail's active tab is something
+     * for. Re-assert the card tab while the rail's active tab is something
      * else, for at most 2 s, only while the user is still on the same session
      * and the card is still open, and only on hosts that publish `active()`.
-     * A host without `active()` is left alone (no way to tell, no guessing).
+     * 3.0.9: react the moment the rail's open-tab inventory changes (the Tasks
+     * page is typically newly added), and keep a 50 ms fallback poll for a
+     * pure focus switch that does not change membership — the previous 250 ms
+     * poll left a visible ~200 ms flicker.
      * @param {string} kind - tab kind to keep in front.
      * @param {string|null} sessionId - session the card belongs to.
      * @param {() => boolean} stillWanted - false once the card is closed/replaced.
@@ -2771,24 +2783,46 @@ const CLIENT_VERSION = '3.0.8'
       const controller = surfaces.native === null ? null : surfaces.native.controller
       if (controller === null || controller === undefined) return
       if (typeof controller.active !== 'function') return
-      if (railFocusGuard !== null) { clearTimeout(railFocusGuard); railFocusGuard = null }
+      clearRailFocusGuard()
       const deadline = Date.now() + 2000
-      const tick = () => {
-        railFocusGuard = null
-        if (Date.now() > deadline) return
+      const guard = { timer: null, unsubscribe: null }
+      let busy = false
+      const stop = () => {
+        if (railFocusGuard === guard) clearRailFocusGuard()
+      }
+      const check = () => {
+        if (railFocusGuard !== guard || busy) return
+        busy = true
         try {
-          if (!stillWanted()) return
+          if (Date.now() > deadline) { stop(); return }
+          if (!stillWanted()) { stop(); return }
           const current = store.state.sessionId
-          if (typeof sessionId === 'string' && sessionId !== '' && typeof current === 'string' && current !== '' && current !== sessionId) return
+          if (typeof sessionId === 'string' && sessionId !== '' && typeof current === 'string' && current !== '' && current !== sessionId) { stop(); return }
           let active
           try { active = controller.active() } catch { active = undefined }
           if (active !== undefined && active !== null && active.kind !== kind) {
             try { reactivate() } catch { /* the rail owns its tab */ }
           }
-        } catch { /* never let the guard break the page */ }
-        railFocusGuard = setTimeout(tick, 250)
+        } catch { /* never let the guard break the page */ } finally {
+          busy = false
+        }
       }
-      railFocusGuard = setTimeout(tick, 250)
+      const schedule = () => {
+        if (railFocusGuard !== guard) return
+        guard.timer = setTimeout(() => {
+          if (railFocusGuard !== guard) return
+          check()
+          if (railFocusGuard === guard) schedule()
+        }, 50)
+      }
+      railFocusGuard = guard
+      try {
+        if (typeof controller.openTabs?.subscribe === 'function') {
+          guard.unsubscribe = controller.openTabs.subscribe(() => { check() })
+        }
+      } catch { /* the subscription is optional */ }
+      check()
+      if (railFocusGuard === guard) schedule()
     }
 
     const surfaces = {
@@ -8607,9 +8641,7 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
           try { sweepOrphanRailTabs() } catch { /* best effort */ }
         }, 900)
         disposers.push(() => clearTimeout(orphanSweepTimer))
-        disposers.push(() => {
-          if (railFocusGuard !== null) { clearTimeout(railFocusGuard); railFocusGuard = null }
-        })
+        disposers.push(() => clearRailFocusGuard())
 
         // Cross-tab history sync, SAME ORIGIN only. The desktop shell loads the
         // page from `dsh-app://app/`, so its localStorage is a different store

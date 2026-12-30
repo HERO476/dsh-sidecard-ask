@@ -62,6 +62,11 @@ const VERSIONS = [
   // real `dsh web` 0.3.0-rc.1 (routes, slots, `/ask` subagent), so a failure here
   // is a regression, not an unproven host.
   '0.3.0-rc.1',
+  // 3.0.9: 0.3.0-rc.5 was already inside the engine range but never probed,
+  // and desktop 0.4.0-rc.1 again shipped a generation the matrix could not see.
+  // Both were verified end-to-end on a real `dsh web` and now gate the build.
+  '0.3.0-rc.5',
+  '0.4.0-rc.1',
 ]
 
 /**
@@ -178,6 +183,14 @@ const PROBES = [
       localAgent: 'localAgent',
       toolFilter: 'toolFilter',
       persona: 'persona',
+      // 3.0.9: the only fact that makes the provider capability usable is that
+      // a provider object actually advertises `toolFilter: true`. The old
+      // `subagentCapabilities` marker matched the type name anywhere in the
+      // package (including descriptor schema/recovery code) and reported ✅ on
+      // 0.4.0-rc.1 even though its spawn/fork providers advertise neither
+      // `toolFilter` nor `persona`.
+      providerToolFilter: 'toolFilter: true',
+      providerPersona: 'persona: true',
       continuable: 'startContinuable',
       // 3.0.5: `CAPABILITIES` asked for this key but no PROBES entry ever wrote
       // it, so `subagentToolFilter` was false on EVERY version — a row that can
@@ -355,14 +368,18 @@ const CAPABILITIES = [
   ['durableChunks', '@deepseek-ai/dsh-session', ['durableChunk']],
   ['sideEngine', '@deepseek-ai/dsh-subagent', ['subagentsService', 'startMethod', 'getProvider', 'startActivation']],
   ['liveChild', '@deepseek-ai/dsh-subagent', ['localAgent']],
-  ['providerCaps', '@deepseek-ai/dsh-subagent', ['toolFilter', 'persona']],
-  // 3.0.3 (reality-check P2-3): `providerCaps` above is a STRING hit and answers
-  // ✅ on 0.2.3-alpha.3 even though `toolFilter`/`persona` survive only as cold
-  // recovery descriptor fields there — neither is in `SubagentCapabilities` nor
-  // in `SubagentStartRequest`. A marker that can only ever say "yes" is worse
-  // than no row, so the two facts that actually decide the read-only carrier are
-  // split out and named for what they are.
-  ['subagentToolFilter', '@deepseek-ai/dsh-subagent', ['subagentCapabilities']],
+  // 3.0.9: `providerCaps` now asks whether the capability object/type exists;
+  // whether a shipped provider actually advertises `toolFilter` is the next row.
+  ['providerCaps', '@deepseek-ai/dsh-subagent', ['subagentCapabilities']],
+  // 3.0.3 (reality-check P2-3): `providerCaps` used to be a STRING hit on
+  // `toolFilter`/`persona` and answered ✅ on 0.2.3-alpha.3 even though they
+  // survived only as cold recovery descriptor fields — neither was in
+  // `SubagentCapabilities` nor in `SubagentStartRequest`.
+  // 3.0.9: `subagentToolFilter` is measured against the provider capability
+  // literal (`toolFilter: true`) instead of the type name, so it reports ❌ on
+  // 0.3.0-rc.5 / 0.4.0-rc.1 where spawn/fork advertise only
+  // `{agentOptions, agentPreset, depthLimit}`.
+  ['subagentToolFilter', '@deepseek-ai/dsh-subagent', ['providerToolFilter']],
   ['toolRegistry', '@deepseek-ai/dsh-tools', ['schemas', 'restrict']],
   // 3.0.3: route-level admission. `authPolicy` is the identifier the 0.2.3 host
   // uses to decide a route's policy (`authPolicy = auth ?? 'required'`); a host
