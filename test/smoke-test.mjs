@@ -376,6 +376,7 @@ const act = await boot({
   patch: { sideTools: 'readonly' },
   engineOptions: {
     activationApi: true,
+    frameAgentShape: 'header-only',
     capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: true },
   },
 })
@@ -389,7 +390,7 @@ const actEvents = actAsk.events()
 report.equal(actEvents[0].event, 'start', 'the new-API stream opens with start')
 report.equal(actEvents.at(-1).event, 'done', 'the new-API stream closes with done')
 report.equal(actEvents.at(-1).data.text, '这是一个流式答案', 'the answer arrives on the activation face')
-report.equal(actEvents.at(-1).data.streaming, true, 'frames are attributed by child session id without a localAgent handle')
+report.equal(actEvents.at(-1).data.streaming, true, 'frames are attributed by child session header id without a localAgent handle')
 report.equal(act.engine.starts.length, 1, 'exactly one activation was started')
 const spec0 = act.engine.starts[0]
 report.equal(spec0.name, 'spawn', 'the activation targets the spawn provider')

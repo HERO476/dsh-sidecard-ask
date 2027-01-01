@@ -47,7 +47,7 @@ export const name = 'dsh-sidecard-ask'
 export const inject = ['webServer']
 
 /** Version of this plugin (kept in step with package.json by test/verify.mjs). */
-export const PLUGIN_VERSION = '3.0.9'
+export const PLUGIN_VERSION = '3.1.0'
 
 /** Route prefix of the plugin's own API. */
 export const ROUTE_PREFIX = '/sidecard-ask/api'
@@ -2540,8 +2540,21 @@ function createSideEngine(ctx, configOf) {
 
   /** The durable session id behind an Agent (header id when available). */
   function agentSessionId(agent) {
-    const id = agent?.session?.header?.id ?? agent?.id
+    // DSH 0.4.x stopped exposing `localAgent` on managed activations. The
+    // process-local stream still carries an Agent-like value, but depending on
+    // the provider it may expose the id on `session.header`, `session`, or the
+    // object itself. Keep one resolver for every attribution path so a provider
+    // shape change cannot silently turn a streamed answer into a text-only one.
+    const id = agent?.session?.header?.id ?? agent?.session?.id ?? agent?.id
     return typeof id === 'string' && id !== '' ? id : undefined
+  }
+
+  /** Match any published Agent identity field to a child Session id. */
+  function agentMatchesSession(agent, sessionId) {
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    return agent?.session?.header?.id === sessionId
+      || agent?.session?.id === sessionId
+      || agent?.id === sessionId
   }
 
   /**
@@ -3086,7 +3099,7 @@ function createSideEngine(ctx, configOf) {
       const onAgentError = (payload) => {
         const agent = payload?.agent
         const sameAgent = agent === run.localAgent
-          || (agent !== undefined && agent?.session?.id === childId)
+          || agentMatchesSession(agent, childId)
         if (!sameAgent) return
         const text = errorText(payload?.error)
         if (text === '' || agentErrors.includes(text) || agentErrors.length >= 4) return
@@ -3097,7 +3110,7 @@ function createSideEngine(ctx, configOf) {
         if (frame === undefined) return
         const agent = payload?.agent
         const sameAgent = agent === run.localAgent
-          || (agent !== undefined && agent?.session?.id === childId)
+          || agentMatchesSession(agent, childId)
         if (!sameAgent) return
         if (framesSeen === false && chunksSeen === true) return
         if (frame.type === 'start') {

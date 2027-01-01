@@ -40,7 +40,7 @@
 
 `[源码]`
 
-- 插件是 **ESM**（`package.json` `"type": "module"`），入口 `index.js` **没有 default 导出**：loader 认的是四个具名符号——`name`（`index.js:44`）、`inject`（`index.js:47`，硬依赖声明数组）、`PLUGIN_VERSION`（`index.js:50`），以及真正的入口函数 `apply(ctx, patchConfig)`（`index.js:3571`）。四者合起来就是 Cordis 的「模块对象形态」插件；照着找 `export default` 会一无所获。
+- 插件是 **ESM**（`package.json` `"type": "module"`），入口 `index.js` **没有 default 导出**：loader 认的是四个具名符号——`name`（`index.js:44`）、`inject`（`index.js:47`，硬依赖声明数组）、`PLUGIN_VERSION`（`index.js:50`），以及真正的入口函数 `apply(ctx, patchConfig)`（`index.js:3584`）。四者合起来就是 Cordis 的「模块对象形态」插件；照着找 `export default` 会一无所获。
 - 硬依赖声明：**只有** `webServer`
 
   ```js
@@ -86,7 +86,7 @@
 
 ### 4.1 注册形状
 
-`[源码]` `index.js:4506` 起（prefix/方法名解析在 `index.js:4196`）：
+`[源码]` `index.js:4519` 起（prefix/方法名解析在 `index.js:4196`）：
 
 ```js
 ctx.webServer.register({
@@ -188,7 +188,7 @@ const API_METHODS = ['ping', 'diag', 'state', 'ask', 'cancel', 'config', 'reset'
 
 ### 5.2 两道闸门，顺序不可换
 
-`[源码]` `routeHandler`（`index.js:4506`）顺序是：**信任围栏 → 方法名校验 → ping/diag（免会话）→ 鉴权 → 写操作标记 → 业务**。
+`[源码]` `routeHandler`（`index.js:4519`）顺序是：**信任围栏 → 方法名校验 → ping/diag（免会话）→ 鉴权 → 写操作标记 → 业务**。
 
 > 2.3.3：`diag` 与 `ping` 在鉴权之前返回；其余一切方法都要过闸门 2。
 
@@ -215,7 +215,7 @@ const API_METHODS = ['ping', 'diag', 'state', 'ask', 'cancel', 'config', 'reset'
 而 `dsh-app://app` 与 `Origin: null` **无法**用 `trustedHosts` 修好（条目会被解析成 authority，
 自定义 scheme 与不透明源都没有 host 可匹配），文案把人引向了错误的配置项。
 
-**闸门 2 · 会话认证** `authRejection(req)`（`index.js:4290`）—— 返回值语义是这份契约里最需要精确复制的一段：
+**闸门 2 · 会话认证** `authRejection(req)`（`index.js:4303`）—— 返回值语义是这份契约里最需要精确复制的一段：
 
 | `connection.requestRejection(req)` 返回 | 插件行为 |
 |---|---|

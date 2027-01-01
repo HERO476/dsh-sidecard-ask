@@ -488,6 +488,12 @@ dsh-better-sidebar 为此专门带了一条防御（`html[data-platform] body>[d
 > 安装通过，`/ping` → 3.0.9，`/diag` 正常，`/state` 无 cookie 401，better 与原生右栏均出卡完成
 > （`mango` / `banana`），25–30 ms 采样下焦点 0 次被抢（详见 CHANGELOG 3.0.9）。
 
+> **2027-01-01 更新（3.1.0）**：npm `@deepseek-ai/dsh` 的 `latest` 与 `next` 已为
+> `0.4.0-rc.2`。兼容探针已把 `0.4.0-rc.2` 纳入 gated matrix。该版本的 managed
+> activation 可能不再暴露 `localAgent`，插件现在按 `session.header.id`、`session.id`
+> 和 `agent.id` 逐级匹配 `agent/assistant-stream` 与 `agent/error`，并保留无流帧时的
+> 结果回退。右栏卡片也针对窄宽度与长答案做了换行、操作栏可见性和减少动态效果优化。
+
 ---
 
 ### 5.6 2026-11-03 复核（v2.1.9 / dsh-better-sidebar 0.28.2）
@@ -627,7 +633,7 @@ DOM `beforeinput`（追加到末尾）→ 失败时 toast。**脚本设定的 Ra
 不是靠字段笔记，而是把每个版本要用的包从 npm 拉下来、解包、按标记字符串判定：
 
 ```powershell
-node tools/compat-probe.mjs                        # 13 个版本 × 12 个包
+node tools/compat-probe.mjs                        # 22 个版本 × 12 个包
 node tools/compat-probe.mjs --json tools/.cache/matrix.json
 ```
 
@@ -852,7 +858,7 @@ chips 去边框、分隔线规则、深色墨字覆盖、面板自带 `maxWidth`
 ### 10.2 版本能力探测（§7 矩阵的来源）
 
 ```powershell
-node tools/compat-probe.mjs                       # 13 个版本 × 12 个包，逐个 npm pack 后按标记判定
+node tools/compat-probe.mjs                       # 22 个版本 × 12 个包，逐个 npm pack 后按标记判定
 node tools/compat-probe.mjs --json tools/.cache/matrix.json
 node tools/compat-probe.mjs 0.1.7-rc.2            # 也可只探某个版本
 ```

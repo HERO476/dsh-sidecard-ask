@@ -126,7 +126,7 @@ report.ok(host.Config === undefined, 'host deliberately exports no Config schema
 // ended at `<0.4.0-0`; that bound excludes every 0.4.0 prerelease. The new
 // `>=0.4.0-0 <0.5.0-0` line admits 0.4.0-rc.1 and every 0.4.x while keeping
 // 0.5.0 prereleases out.
-//   0.2.1-rc.5 / 0.2.2 / 0.2.3-alpha.2 / 0.3.0-rc.1 / 0.4.0-rc.1 → true (both flags)
+//   0.2.1-rc.5 / 0.2.2 / 0.2.3-alpha.2 / 0.3.0-rc.1 / 0.4.0-rc.1 / rc.2 → true (both flags)
 //   0.5.0-0 / 0.5.0-rc.1                                         → false (both flags)
 report.equal(
   manifest.engines?.dsh,
@@ -161,7 +161,7 @@ const probeMatrix = probeSource.slice(
   probeSource.indexOf('const VERSIONS'),
   probeSource.indexOf('const ADVISORY_VERSIONS'),
 )
-for (const generation of ['0.2.1-rc.5', '0.2.2-rc.5', '0.2.3-alpha.3', '0.3.0-rc.1', '0.3.0-rc.5', '0.4.0-rc.1']) {
+for (const generation of ['0.2.1-rc.5', '0.2.2-rc.5', '0.2.3-alpha.3', '0.3.0-rc.1', '0.3.0-rc.5', '0.4.0-rc.1', '0.4.0-rc.2']) {
   report.ok(
     probeMatrix.includes(`'${generation}'`),
     `compat matrix probes ${generation} (engines.dsh admits that generation)`,

@@ -395,7 +395,7 @@ export async function callRoute(harness, path, options = {}) {
  * @param {{emit: Function, frames?: string[], delayMs?: number, chunksPerFrame?: number,
  *   startError?: Error, stopReason?: string, providerNames?: string[],
  *   capabilities?: Record<string, boolean>|null, localAgent?: boolean,
- *   activationApi?: boolean}} options
+ *   activationApi?: boolean, frameAgentShape?: 'full'|'header-only'}} options
  *   `capabilities` mirrors a real provider's advertisement; `null` means this
  *   DSH version has no capability face at all, so the plugin must send no
  *   optional start field. `localAgent: false` models an older `SubagentRun`
@@ -417,6 +417,7 @@ export function makeSubagentEngine(options) {
     : options.capabilities
   const withLocalAgent = options.localAgent !== false
   const activationApi = options.activationApi === true
+  const frameAgentShape = options.frameAgentShape ?? 'full'
   // Which `startActivation` contract this double speaks. `rc3` is the build
   // this plugin ships against: `list()` is gone and `SubagentActivationSpec`
   // is flat (`Omit<SubagentStartRequest, 'label' | 'signal'>`). `alpha2` keeps
@@ -437,7 +438,11 @@ export function makeSubagentEngine(options) {
     // Without a live-child handle the frames cannot be attributed to this
     // run (an older provider whose run/session ids do not line up), which
     // is exactly the case the non-streaming fallback must cover.
-    const frameAgent = withLocalAgent ? child : { id: 'foreign-child', session: { id: 'foreign-child' } }
+    const frameAgent = withLocalAgent
+      ? (frameAgentShape === 'header-only'
+        ? { session: { header: { id } } }
+        : child)
+      : { id: 'foreign-child', session: { id: 'foreign-child' } }
     live.add(id)
     const signal = request.signal
     // `frameMode` models the two streaming surfaces the host supports:

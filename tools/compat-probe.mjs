@@ -67,6 +67,10 @@ const VERSIONS = [
   // Both were verified end-to-end on a real `dsh web` and now gate the build.
   '0.3.0-rc.5',
   '0.4.0-rc.1',
+  // 3.1.0: npm latest moved to 0.4.0-rc.2. Keep the current release in the
+  // gated matrix so an API drift in the latest host cannot hide behind the
+  // older rc.1 evidence.
+  '0.4.0-rc.2',
 ]
 
 /**
@@ -187,7 +191,7 @@ const PROBES = [
       // a provider object actually advertises `toolFilter: true`. The old
       // `subagentCapabilities` marker matched the type name anywhere in the
       // package (including descriptor schema/recovery code) and reported ✅ on
-      // 0.4.0-rc.1 even though its spawn/fork providers advertise neither
+      // 0.4.0-rc.1/rc.2 even though their spawn/fork providers advertise neither
       // `toolFilter` nor `persona`.
       providerToolFilter: 'toolFilter: true',
       providerPersona: 'persona: true',
@@ -377,7 +381,7 @@ const CAPABILITIES = [
   // `SubagentCapabilities` nor in `SubagentStartRequest`.
   // 3.0.9: `subagentToolFilter` is measured against the provider capability
   // literal (`toolFilter: true`) instead of the type name, so it reports ❌ on
-  // 0.3.0-rc.5 / 0.4.0-rc.1 where spawn/fork advertise only
+  // 0.3.0-rc.5 / 0.4.0-rc.1 / rc.2 where spawn/fork advertise only
   // `{agentOptions, agentPreset, depthLimit}`.
   ['subagentToolFilter', '@deepseek-ai/dsh-subagent', ['providerToolFilter']],
   ['toolRegistry', '@deepseek-ai/dsh-tools', ['schemas', 'restrict']],

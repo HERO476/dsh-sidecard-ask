@@ -162,7 +162,7 @@ window.__ModuleLoader__.load({
      * the Host and the module's `api.version` both read it, so a report can
      * never claim a generation the browser is not actually running.
      */
-  const CLIENT_VERSION = '3.0.9'
+  const CLIENT_VERSION = '3.1.0'
 
     /**
      * Tab kind served by the DSH native right rail (also its implementation id).
@@ -3478,9 +3478,17 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
 .dsa-field .dsa-seg{max-width:100%;align-self:flex-start}
 .dsa-field .dsa-seg button{padding:4px 10px}
 .dsa-card{pointer-events:auto;display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:12px;
+  min-width:0;box-sizing:border-box;
   border:1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.35));
   background:var(--dsw-alias-bg-overlay, #fff);color:var(--dsw-alias-label-primary, #111);
   box-shadow:0 4px 16px rgba(0,0,0,.10);font-size:13px;line-height:19px}
+.dsa-card[data-status="streaming"]{border-color:color-mix(in srgb, var(--dsw-alias-brand-primary, #4c8dff) 55%, var(--dsw-alias-border-l2, #bbb))}
+.dsa-card-head{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.dsa-card-head .dsa-title{min-width:0}
+.dsa-card-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-shrink:0;position:sticky;bottom:0;z-index:1;
+  padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.25));
+  background:var(--dsw-alias-bg-overlay, #fff)}
+.dsa-card-actions .dsa-muted{margin-right:2px}
 /* The floating layer (A). Anchored to the frame's RIGHT edge and sized by
    \`floatPlacement\` through --dsa-float-w, so it grows left only as far as the
    conversation column allows. pointer-events stays off on the container so the
@@ -3579,7 +3587,7 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
 .dsa-confirm-title{font-size:13px;font-weight:600}
 .dsa-confirm-body{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary, #666)}
 .dsa-confirm > .dsa-row{justify-content:flex-end}
-.dsa-answer{max-height:44vh;overflow:auto;word-break:break-word}
+.dsa-answer{max-height:44vh;min-width:0;overflow:auto;overflow-wrap:anywhere;word-break:break-word}
 .dsa-answer .dsa-p{margin:0 0 6px}
 .dsa-answer .dsa-ul{margin:0 0 6px;padding-left:18px}
 .dsa-answer .dsa-h{font-weight:600;margin:0 0 6px}
@@ -3602,7 +3610,7 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
 .dsa-code-copy{position:absolute;top:4px;right:4px;padding:1px 7px;line-height:16px;
   font-size:12px;opacity:.72;background:var(--dsw-alias-bg-overlay, #fff)}
 .dsa-code-copy:hover,.dsa-code-copy:focus-visible{opacity:1}
-.dsa-pre{margin:0 0 6px;padding:8px;border-radius:8px;overflow:auto;
+.dsa-pre{margin:0 0 6px;padding:8px;border-radius:8px;max-width:100%;overflow:auto;
   background:var(--dsw-alias-bg-layer-2, rgba(127,127,127,.12));font-size:12px;line-height:17px;
   font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .dsa-code{padding:0 4px;border-radius:4px;background:var(--dsw-alias-bg-layer-2, rgba(127,127,127,.12));
@@ -3629,13 +3637,14 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
 .dsa-toast{pointer-events:auto;position:fixed;left:50%;transform:translateX(-50%);bottom:24px;padding:6px 12px;
   border-radius:999px;font-size:12px;background:var(--dsw-alias-bg-overlay, #222);
   color:var(--dsw-alias-label-primary, #eee);border:1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.3))}
-.dsa-settings{display:flex;flex-direction:column;gap:12px;font-size:13px;color:var(--dsw-alias-label-primary, #111)}
-.dsa-field{display:flex;flex-direction:column;gap:4px}
+.dsa-settings{display:flex;flex-direction:column;gap:12px;width:min(100%, 860px);max-width:100%;box-sizing:border-box;
+  padding:8px 2px 24px;font-size:13px;color:var(--dsw-alias-label-primary, #111)}
+.dsa-field{display:flex;flex-direction:column;gap:4px;min-width:0}
 .dsa-field > label{font-size:12px;color:var(--dsw-alias-label-secondary, #555)}
-.dsa-input{padding:5px 8px;border-radius:8px;font:inherit;font-size:13px;box-sizing:border-box;
+.dsa-input{width:100%;min-width:0;padding:5px 8px;border-radius:8px;font:inherit;font-size:13px;box-sizing:border-box;
   border:1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.3));
   background:var(--dsw-alias-bg-layer-1, transparent);color:inherit}
-.dsa-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.dsa-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%, 220px),1fr));gap:10px}
 .dsa-check{display:flex;align-items:center;gap:6px;font-size:12px}
 /* Quick-action editor (settings page): one wrapped row per action. */
 .dsa-qa{display:flex;flex-direction:column;gap:8px}
@@ -3706,6 +3715,17 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
 .dsa-problems-title{font-weight:600;margin-bottom:4px}
 .dsa-problems ul{margin:0;padding-left:18px}
 .dsa-problems li{margin:2px 0}
+@media (max-width:560px){
+  .dsa-card{padding:10px;border-radius:10px}
+  .dsa-card-actions{gap:6px}
+  .dsa-card-actions .dsa-btn{flex:1 1 auto}
+  .dsa-card-actions .dsa-muted{flex-basis:100%;margin-right:0}
+  .dsa-settings{padding-inline:0}
+}
+@media (prefers-reduced-motion:reduce){
+  .dsa-seg button,.dsa-mobile-entry,.dsa-btn,.dsa-chip{transition:none!important}
+  .dsa-mobile-entry:active{transform:none}
+}
 `
 
     /** Render the stylesheet as a React element (removed with its component). */
@@ -5202,7 +5222,7 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
       const hasAnswer = String(card.text ?? '').trim() !== ''
       // P2-2: only a rewrite answer, only with a live write path.
       const insertable = canInsertAnswer(card, composerWriteSupport())
-      return h('div', { className: 'dsa-row' },
+      return h('div', { className: 'dsa-row dsa-card-actions' },
         h('span', { className: 'dsa-muted' }, cardStatusLabel(card)),
         card.status === 'streaming'
           ? h('button', { type: 'button', className: 'dsa-btn', onClick: onCancel }, t('cancelAnswer'))
@@ -5412,12 +5432,13 @@ body[data-ds-dark-theme] .dsa-seg button[data-on="true"]:hover{
       }
       return h('section', {
         className: 'dsa-card',
+        'data-status': card.status,
         'aria-label': t('answerTitle'),
         tabIndex: 0,
         title: t('cardKeysHint'),
         onKeyDown: onCardKeyDown,
       },
-        h('div', { className: 'dsa-row' },
+        h('div', { className: 'dsa-row dsa-card-head' },
           h('span', { className: 'dsa-title' }, t('answerTitle')),
           h('span', { className: 'dsa-badge' }, zoneLabel(card)),
           surfaceLabel !== null ? h('span', { className: 'dsa-badge' }, surfaceLabel) : null,
